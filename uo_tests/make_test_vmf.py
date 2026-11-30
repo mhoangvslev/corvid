@@ -64,6 +64,7 @@ def make_vmf() -> str:
     W, H = 1024, 384
     M = "dev/dev_measuregeneric01"
     nodraw = "tools/toolsnodraw"
+    LONG = "de_mirage/" + "ground_tileh_blend3_diffuse_very_long_" * 3
     solids = ""
     solids += box((0, 0, -t), (512, 1024, 0), (M, nodraw, nodraw, nodraw, nodraw, nodraw))                     # flat floor (west half)
     solids += box((512, 0, -t), (1024, 512, 0), (M, nodraw, nodraw, nodraw, nodraw, nodraw), dispinfo(512, 0, 0, 512, 24))     # displacement tile (south-east)
@@ -74,7 +75,7 @@ def make_vmf() -> str:
     solids += box((0, 1024, -t), (1024, 1024 + t, H + t), (nodraw, nodraw, nodraw, nodraw, nodraw, M))           # north wall
     solids += box((0, -t, -t), (1024, 0, H + t), (nodraw, nodraw, nodraw, nodraw, M, nodraw))                    # south wall
     solids += box((256, 256, 0), (320, 320, 64), ("tools/toolsplayerclip",) * 6)                                 # a clip pillar
-    solids += box((100, 100, 0), (164, 164, 64), (M, M, M, M, M, M))                                            # a visible crate
+    solids += box((100, 100, 0), (164, 164, 64), (LONG,) * 6)                                                 # a visible crate with a very long material name (MAX_QPATH test)
     world = ('world\n{\n\t"id" "0"\n\t"classname" "worldspawn"\n\t"skyname" "sky_missing"\n' + solids + "}\n")
     ents = ""
     ents += ent("info_player_allies", (64, 512, 0), angles="0 0 0")

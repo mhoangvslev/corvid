@@ -90,6 +90,22 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("misc_model", classes)                                     # props are reported, not converted
         self.assertTrue(any("prop entities are not converted" in l for l in self.logs))
 
+    def test_names_fit_max_qpath(self):
+        """every texture / shader / image name is <= 63 characters including the extension (the renderer's MAX_QPATH is 64)"""
+        names = set(re.findall(r"corvid/(\S+)", self.text))
+        self.assertTrue(any(len(n) > 30 for n in names), "the test map must contain a long material")
+        for n in names:
+            self.assertLessEqual(len(f"textures/corvid/{n}.tga"), 63, n)
+        shader = open(f"{self.out}/uo/scripts/corvid_cvuo_t.shader", encoding="latin-1").read()
+        for n in re.findall(r"textures/corvid/\S+", shader):
+            self.assertLessEqual(len(n if n.endswith(".tga") else n + ".tga"), 63, n)
+        tgas = os.listdir(f"{self.out}/uo/textures/corvid")
+        for f in tgas:
+            self.assertLessEqual(len("textures/corvid/" + f), 63, f)
+        self.assertTrue(any(re.match(r"[0-9a-f]{8}_", n) and len(n) == 43 for n in names), names)   # the long one was shortened with a hash
+        self.assertEqual(Uo.uoName("short_name"), "short_name")
+        self.assertNotEqual(Uo.uoName("a" * 60 + "x"), Uo.uoName("a" * 60 + "y"))       # the hash keeps shortened names apart
+
     def test_asset_tree(self):
         for rel in ("uo/textures/corvid/404.tga", "uo/maps/mp/cvuo_t.gsc", "uo/scripts/corvid_cvuo_t.shader"):
             self.assertTrue(os.path.exists(f"{self.out}/{rel}"), rel)

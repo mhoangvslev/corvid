@@ -25,6 +25,8 @@ from .Static import newPath, VecFromStr, Vec2Str, fixVmt
 from .Progress import Progress
 
 UO_TEXTURE_PREFIX = "corvid"
+MAX_QPATH = 64            # the renderer's limit on a name INCLUDING its extension; we stay below it (63) so the NUL fits
+MAX_MATERIAL_NAME = MAX_QPATH - 1 - len("textures/corvid/") - len(".tga")   # 43
 MAX_TEX = 1024            # larger Source textures are halved down to this
 SHADER_FILE = "corvid_{map}.shader"
 
@@ -54,6 +56,15 @@ UO_SURFACEPARMS = {
 DEFAULT_SKY = "skies/foy"   # stock UO sky shader used when the Source map has no convertible 2d sky
 
 
+def uoName(name: str) -> str:
+    """The material name as written everywhere (map face, shader, TGA file): names longer than MAX_MATERIAL_NAME become <sha1 of the full name, 8 hex>_<tail>,
+    so they stay unique and readable and `textures/corvid/<name>.tga` is at most 63 characters."""
+    if len(name) <= MAX_MATERIAL_NAME:
+        return name
+    import hashlib
+    return hashlib.sha1(name.encode()).hexdigest()[:8] + "_" + name[-(MAX_MATERIAL_NAME - 9):]
+
+
 def uoTexture(texture: str) -> str:
     """Texture name as q3map wants it in a brush face / patch: tool textures map to common/*, converted materials to corvid/<name>,
     stock UO shaders (anything with a '/') stay as they are."""
@@ -61,7 +72,7 @@ def uoTexture(texture: str) -> str:
         return TOOL_TEXTURES[texture]
     if "/" in texture:
         return texture
-    return f"{UO_TEXTURE_PREFIX}/{texture}"
+    return f"{UO_TEXTURE_PREFIX}/{uoName(texture)}"
 
 
 def pow2(n: float, cap: int = MAX_TEX) -> int:
@@ -115,7 +126,7 @@ def convertImagesUo(matData: dict, vmts: dict, outDir: str, overlayTextures=None
             continue
         key = textureKey(mat["$basetexture"]) if "$basetexture" in mat else None
         data = vtfData.get(key) if key else None
-        dest = f"{outDir}/{name}.tga"
+        dest = f"{outDir}/{uoName(name)}.tga"
         if data is None:
             write404(dest)
             out[name] = (False, False)
@@ -156,8 +167,9 @@ def createMaterialShaders(vmts: dict, images: dict, waterMats=(), overlayMats=No
         decal = name in overlayMats
         if not (parms or isWater or alphaTest or translucent or decal):
             continue
-        tex = f"textures/{UO_TEXTURE_PREFIX}/{name}.tga"
-        lines = [f"textures/{UO_TEXTURE_PREFIX}/{name}", "{", f"\tqer_editorimage {tex}"]
+        uname = uoName(name)
+        tex = f"textures/{UO_TEXTURE_PREFIX}/{uname}.tga"
+        lines = [f"textures/{UO_TEXTURE_PREFIX}/{uname}", "{", f"\tqer_editorimage {tex}"]
         for p in parms:
             lines.append(f"\tsurfaceparm {p}")
         if isWater:
