@@ -105,7 +105,7 @@ def write404(dest: str):
     img.save(dest)
 
 
-def convertImagesUo(matData: dict, vmts: dict, outDir: str, overlayTextures=None, progress: Progress = None) -> dict:
+def convertImagesUo(matData: dict, vmts: dict, outDir: str, overlayTextures=None, progress: Progress = None, vmtCache=None, origNames=None) -> dict:
     """One TGA per material: `<outDir>/<material>.tga` (the material name is the shader / image name used in the map).
     Returns {material: (has_alpha, found)}."""
     from .AssetConverter import convertImage
@@ -117,29 +117,77 @@ def convertImagesUo(matData: dict, vmts: dict, outDir: str, overlayTextures=None
     vtfData = matData["vtfData"]
     alphaMaps = set(matData["colorMapsAlpha"])
     out = {}
+    report = {}                       # material -> {"vmt": path, "status": "resolved" | "checker", "reason": ..., "shader": ..., "basetexture": ...}
+    vmtCache = vmtCache or {}
+    origNames = origNames or {}
     total = len(vmts)
     for i, (name, vmt) in enumerate(vmts.items()):
         progress.current(i + 1, total)
         try:
-            mat = vmt[list(vmt)[0]]
+            shader = list(vmt)[0]
+            mat = vmt[shader]
         except Exception:
+            report[name] = {"vmt": f"materials/{origNames.get(name, name)}.vmt", "status": "checker", "reason": "VMT could not be parsed"}
             continue
+        orig = origNames.get(name, name)
+        entry = {"vmt": f"materials/{orig}.vmt", "shader": shader, "basetexture": mat.get("$basetexture", "")}
+        report[name] = entry
         key = textureKey(mat["$basetexture"]) if "$basetexture" in mat else None
         data = vtfData.get(key) if key else None
         dest = f"{outDir}/{uoName(name)}.tga"
         if data is None:
             write404(dest)
             out[name] = (False, False)
+            entry["status"] = "checker"
+            if vmtCache and name not in vmtCache:
+                entry["reason"] = "VMT not found in the mounted VPKs / directories"
+            elif key is None:
+                entry["reason"] = f"no $basetexture (shader {shader})"
+            else:
+                entry["reason"] = f"VTF not found: materials/{mat['$basetexture'].strip()}.vtf"
             continue
         hasAlpha = key in alphaMaps
         tmp = dest + ".png"
-        convertImage(data, tmp, "rgba" if hasAlpha else "rgb")
-        with Image.open(tmp) as im:
-            im.load()
-            _save_tga(im, dest, hasAlpha)
-        os.remove(tmp)
+        try:
+            convertImage(data, tmp, "rgba" if hasAlpha else "rgb")
+            with Image.open(tmp) as im:
+                im.load()
+                _save_tga(im, dest, hasAlpha)
+        except Exception as e:                                     # noqa: BLE001  an unsupported VTF format must not stop the conversion
+            write404(dest)
+            out[name] = (False, False)
+            entry["status"] = "checker"
+            entry["reason"] = f"VTF conversion failed: {type(e).__name__}: {e}"
+            continue
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
         out[name] = (hasAlpha, True)
+        entry["status"] = "resolved"
+        entry["reason"] = ""
+    out["__report__"] = report
     return out
+
+
+def writeMaterialReport(report: dict, path: str):
+    """material_report.txt / .json next to the map: which materials resolved and, for the checkers, why."""
+    import json
+    bad = {k: v for k, v in report.items() if v.get("status") != "resolved"}
+    reasons = {}
+    for v in bad.values():
+        r = v.get("reason", "?").split(":")[0]
+        r = r if not r.startswith("VTF not found") else "VTF not found"
+        reasons[r] = reasons.get(r, 0) + 1
+    lines = [f"materials: {len(report)}, resolved: {len(report) - len(bad)}, checker (missing image): {len(bad)}", "by reason: " + json.dumps(reasons), ""]
+    for k, v in sorted(bad.items(), key=lambda kv: kv[1].get("reason", "")):
+        lines.append(f"CHECKER  {v['vmt']}  [{v.get('shader', '?')}]  {v.get('reason', '')}")
+    for k, v in sorted(report.items()):
+        if v.get("status") == "resolved":
+            lines.append(f"ok       {v['vmt']}  [{v.get('shader', '?')}]  <- {v.get('basetexture', '')}")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    with open(os.path.splitext(path)[0] + ".json", "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=1)
 
 
 # ---------------------------------------------------------------- shaders

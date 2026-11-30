@@ -935,7 +935,9 @@ def exportMap(
     if not skipMats and uo:
         progress.log("Converting textures (UO: power-of-two TGA per material)...")
         progress.overall(6, 13)
-        uoImages = Uo.convertImagesUo(matData, matData["vmts"], f"{outDir}/uo/textures/corvid", overlayTextures, progress)
+        origNames = {newPath(x): x for x in mapData["materials"]}
+        uoImages = Uo.convertImagesUo(matData, matData["vmts"], f"{outDir}/uo/textures/corvid", overlayTextures, progress, vmtCache, origNames)
+        Uo.writeMaterialReport(uoImages.pop("__report__"), f"{outDir}/material_report.txt")
     elif not skipMats:
         progress.log("Converting textures...")
         progress.overall(6, 13)

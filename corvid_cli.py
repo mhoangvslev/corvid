@@ -18,6 +18,23 @@ from modules.Progress import Progress  # noqa: E402
 GAMES = ("UO", "CoD2", "CoD4", "WaW", "BO3")
 
 
+def profileMounts(profile: str, steamLibs) -> tuple:
+    """(vpk files, directories) of a gameDef.json profile (e.g. doi) inside the given Steam library folders (the ones holding steamapps/)."""
+    import json
+    defs = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "res", "gameDef.json"), encoding="utf-8"))
+    if profile not in defs:
+        raise SystemExit(f"unknown profile {profile!r}: {sorted(k for k in defs if defs[k].get('gameName') != 'separator')}")
+    d = defs[profile]
+    vpks, dirs = [], []
+    for lib in steamLibs:
+        root = os.path.join(lib, "steamapps", "common", d["gameRoot"])
+        vpks += [os.path.join(root, v) for v in d["vpkFiles"] if os.path.isfile(os.path.join(root, v))]
+        dirs += [os.path.join(root, g) for g in d["gameDirs"] if os.path.isdir(os.path.join(root, g))]
+    if not vpks and not dirs:
+        raise SystemExit(f"profile {profile}: nothing found under {list(steamLibs)} (steamapps/common/{d['gameRoot']})")
+    return vpks, dirs
+
+
 def convert(vmf: str, game: str, name: str, out: str, sources=(), vpks=(), scale=(1.0, 1.0), progress=None) -> str:
     """Run one conversion and return the output directory."""
     if game not in GAMES:
@@ -44,8 +61,14 @@ def main(argv=None):
     ap.add_argument("--out", default="out")
     ap.add_argument("--source", action="append", default=[], help="Source game directory to mount (repeatable)")
     ap.add_argument("--vpk", action="append", default=[], help="Source VPK (the *_dir.vpk) to mount (repeatable)")
+    ap.add_argument("--profile", help="mount a Source game profile of res/gameDef.json (doi, csgo, ...) found in --steam-library")
+    ap.add_argument("--steam-library", action="append", default=[], help="a Steam library folder (holds steamapps/); repeatable")
     ap.add_argument("--scale", nargs=2, type=float, default=[1.0, 1.0], metavar=("XY", "Z"))
     a = ap.parse_args(argv)
+    if a.profile:
+        v, d = profileMounts(a.profile, a.steam_library)
+        a.vpk += v
+        a.source += d
     name = (a.name or os.path.splitext(os.path.basename(a.vmf))[0]).lower()
     print(convert(a.vmf, a.game, name, a.out, a.source, a.vpk, a.scale))
 

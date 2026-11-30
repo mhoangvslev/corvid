@@ -106,6 +106,12 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(Uo.uoName("short_name"), "short_name")
         self.assertNotEqual(Uo.uoName("a" * 60 + "x"), Uo.uoName("a" * 60 + "y"))       # the hash keeps shortened names apart
 
+    def test_material_report(self):
+        rep = open(f"{self.out}/material_report.txt", encoding="utf-8").read()
+        self.assertIn("checker (missing image)", rep)
+        self.assertIn("VMT not found in the mounted VPKs", rep)          # the test map mounts no Source content: every material is a checker, with the reason
+        self.assertTrue(os.path.exists(f"{self.out}/material_report.json"))
+
     def test_asset_tree(self):
         for rel in ("uo/textures/corvid/404.tga", "uo/maps/mp/cvuo_t.gsc", "uo/scripts/corvid_cvuo_t.shader"):
             self.assertTrue(os.path.exists(f"{self.out}/{rel}"), rel)
