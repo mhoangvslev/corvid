@@ -139,7 +139,7 @@ def convertImagesUo(matData: dict, vmts: dict, outDir: str, overlayTextures=None
             write404(dest)
             out[name] = (False, False)
             entry["status"] = "checker"
-            if vmtCache and name not in vmtCache:
+            if name not in vmtCache:
                 entry["reason"] = "VMT not found in the mounted VPKs / directories"
             elif key is None:
                 entry["reason"] = f"no $basetexture (shader {shader})"
