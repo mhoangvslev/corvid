@@ -39,7 +39,7 @@ class Writer(unittest.TestCase):
         for r in range(3):
             p.verts.append([cod.PatchVert(vec3(c * 8, r * 8, 0), vec2(c, r), vec2(0, 0)) for c in range(3)])
         text = str(p)
-        self.assertTrue(text.startswith("{\npatchDef5\n{\ncorvid/m\n( 3 3 0 0 0 0 4 )\n(\n"), text[:80])
+        self.assertTrue(text.startswith("{\npatchDef5\n{\ncorvid/m\n( 3 3 0 0 0 0 16 )\n(\n"), text[:80])
         self.assertEqual(len(re.findall(r"\( \(", text)), 3)
         self.assertEqual(text.count("255 255 255 255 0 )"), 9)
 
@@ -72,7 +72,7 @@ class EndToEnd(unittest.TestCase):
     def test_no_iw_header_and_a_patch(self):
         self.assertFalse(self.text.startswith("iwmap"))
         self.assertEqual(self.text.count("patchDef5"), 1)                          # the displacement, as a 5 x 5 bezier patch
-        self.assertIn("( 5 5 0 0 0 0 4 )", self.text)
+        self.assertIn("( 5 5 0 0 0 0 16 )", self.text)
 
     def test_water_top_face_is_the_material_the_rest_common_water(self):
         slab = self.text.split("// brush 2\n")[1].split("// brush 3")[0]

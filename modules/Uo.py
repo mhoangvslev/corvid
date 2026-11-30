@@ -165,10 +165,10 @@ def createMaterialShaders(vmts: dict, images: dict, waterMats=(), overlayMats=No
                       "\tsort water", "\t{", f"\t\tmap {tex}", "\t\tblendFunc blend", "\t\talphaGen const 0.6", "\t\trgbGen identity",
                       "\t\ttcMod scroll 0.02 0.01", "\t}"]
         elif alphaTest:
-            lines += ["\tsurfaceparm trans", "\tsurfaceparm nomarks", "\t{", f"\t\tmap {tex}", "\t\talphaFunc GE128", "\t\tdepthWrite", "\t\trgbGen identity",
+            lines += ["\tsurfaceparm nomarks", "\t{", f"\t\tmap {tex}", "\t\talphaFunc GE128", "\t\tdepthWrite", "\t\trgbGen identity",
                       "\tnextbundle", "\t\tmap $lightmap", "\t}"]
         elif translucent or decal:
-            lines += ["\tsurfaceparm trans", "\tsurfaceparm nonsolid" if decal else "\tsurfaceparm nomarks", "\tpolygonOffset" if decal else "",
+            lines += ["\tsurfaceparm nomarks", "\tpolygonOffset" if decal else "",
                       "\t{", f"\t\tmap {tex}", "\t\tblendFunc blend", "\t\trgbGen identity", "\t}"]
         else:
             lines += ["\t{", f"\t\tmap {tex}", "\t\trgbGen identity", "\tnextbundle", "\t\tmap $lightmap", "\t}"]
@@ -281,3 +281,26 @@ main()
 
 def gscText(mapName: str, extent: float) -> str:
     return GSC.format(name=mapName, compass=int(max(extent, 1024) * 1.1))
+
+
+MAX_PATCH_SPAN = 4096.0   # q3map (UO) crashes in LoadMapFile on a patch spanning ~8700 units; 4352 compiles (measured on the Dunkirk beach displacement)
+
+
+def _span(p) -> float:
+    xs = [v.pos.x for row in p.verts for v in row]
+    ys = [v.pos.y for row in p.verts for v in row]
+    zs = [v.pos.z for row in p.verts for v in row]
+    return max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+
+
+def splitLargePatch(patch, limit: float = MAX_PATCH_SPAN) -> list:
+    """Halve (Patch.Slice of the control grid) every patch whose bounding extent exceeds `limit` until it fits or is a 3x3."""
+    todo, done = [patch], []
+    while todo:
+        p = todo.pop()
+        if _span(p) > limit and len(p.verts) > 3 and len(p.verts[0]) > 3:
+            n = (len(p.verts) - 1) // 2 + 1
+            todo.extend(p.Slice(n))
+        else:
+            done.append(p)
+    return done

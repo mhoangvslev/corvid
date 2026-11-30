@@ -5,6 +5,9 @@
         `patchDef5` curves, no header line). Set once per conversion with setFormat().
 """
 FORMAT = "iw"
+# UO patches: tessellation step in world units (the last field of the patchDef5 size line). 4 (codmap terrain default) makes q3map stop with
+# MAX_WINDINGS_PER_CELL on a map with ~2000 displacements (Dunkirk); 16 compiles it.
+PATCH_SUBDIVISIONS = 16
 
 
 def setFormat(fmt: str):

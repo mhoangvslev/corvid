@@ -73,6 +73,8 @@ def getDispPoints(p1: vec3, p2: vec3, uv1: vec2, uv2: vec2, power: int):
 
 def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game="WaW"):
     points = side.points
+    if game == "UO" and side.material.startswith("tools"):
+        return None  # a tool texture (nodraw, clip ...) on a displacement: q3map crashes on a patch whose shader has no image, and a nodraw patch draws nothing
     material = newPath(side.material)
     
     if material not in matSize:
@@ -136,7 +138,7 @@ def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game
             )
     
     if game == "UO":
-        return res
+        return Uo.splitLargePatch(res)
 
     if (game == "CoD4" or game == "CoD2") and numVerts == 17:
         res = res.Slice(9)

@@ -114,9 +114,9 @@ class Patch:
         return tris
 
     def uoStr(self) -> str:
-        """patchDef5 (UO / q3map bezier patch: rows and cols odd, >= 3, <= 32): ( rows cols contents 0 0 0 4 ) then rows of ( x y z s t r g b a 0 )."""
+        """patchDef5 (UO / q3map bezier patch: rows and cols odd, >= 3, <= 32): ( rows cols contents 0 0 0 4 ) then rows of ( x y z s t r g b a 0 ). The last number is q3map's patch subdivision (world units per tessellation step)."""
         rows, cols = len(self.verts), len(self.verts[0])
-        res = "{\npatchDef5\n{\n" + Format.uoTexture(self.texture) + "\n" + f"( {rows} {cols} 0 0 0 0 4 )\n(\n"
+        res = "{\npatchDef5\n{\n" + Format.uoTexture(self.texture) + "\n" + f"( {rows} {cols} 0 0 0 0 {Format.PATCH_SUBDIVISIONS} )\n(\n"
         for row in self.verts:
             res += "( "
             for v in row:
