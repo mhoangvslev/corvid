@@ -198,7 +198,7 @@ SKY_FACES = ("rt", "lf", "ft", "bk", "up", "dn")
 def skyShaderText(mapName: str, env: str = "", sunfile: str = "") -> str:
     """Shader of the sealing sky shell (`textures/corvid/<map>_sky`). env = the env/ cubemap prefix, default env/<map> (our converted sky)."""
     env = env or f"env/{mapName}"
-    body = ["\tsurfaceparm sky", "\tsurfaceparm noimpact", "\tsurfaceparm nolightmap", "\tsurfaceparm nomarks", f"\tskyParms {env} 512 -"]
+    body = ["\tqer_editorimage textures/corvid/404.tga", "\tsurfaceparm sky", "\tsurfaceparm noimpact", "\tsurfaceparm nolightmap", "\tsurfaceparm nomarks", f"\tskyParms {env} 512 -"]
     if sunfile:
         body.append(f"\tsunfile {sunfile}")
     return "\n".join([f"textures/{UO_TEXTURE_PREFIX}/{mapName}_sky", "{", *body, "}"]) + "\n"
