@@ -1,0 +1,283 @@
+"""Call of Duty 1 / United Offensive (UO) output target.
+
+UO is the id Tech 3 engine: maps are compiled with q3map from a `.map` of plain brush planes and `patchDef5` curves, materials are
+`textures/...` images (TGA) plus optional `.shader` scripts (surface parms, alpha test, water), skies are `skyParms env/<name>` cubemaps
+and models are xmodel files (not converted here). Everything the generic exporter needs for that target lives in this module:
+
+* texture / tool-texture names           -> uoTexture()
+* image conversion (power-of-two TGA)    -> convertImagesUo()
+* shader script                          -> createMaterialShaders()
+* sky box                                -> exportSkyboxUo()
+* spawn / light / intermission entities  -> convertSpawnerUo(), convertLightUo(), intermissionEntities()
+* map script                             -> gscText()
+
+Layout written under `<out>/uo/` (zip it as a pk3, or copy it into `<install>/uo/`):
+    textures/corvid/<material>.tga   scripts/corvid_<map>.shader   env/<map>_<face>.tga   maps/mp/<map>.gsc
+and the source map goes to `<out>/map_source/<map>.map` (q3map: `q3map -game uo -v <map>.map`).
+"""
+import os
+from math import log2
+from os.path import basename, splitext
+import numpy as np
+from PIL import Image
+from glm import vec2, vec3
+from .Static import newPath, VecFromStr, Vec2Str, fixVmt
+from .Progress import Progress
+
+UO_TEXTURE_PREFIX = "corvid"
+MAX_TEX = 1024            # larger Source textures are halved down to this
+SHADER_FILE = "corvid_{map}.shader"
+
+# tool textures of the generic converter (CoD2 names) -> the stock UO shaders (scripts/common.shader)
+TOOL_TEXTURES = {
+    "caulk": "common/caulk",
+    "clip": "common/clip",
+    "clip_missile": "common/clipmissile",
+    "clip_water": "common/water",
+    "ladder": "common/ladder",
+    "portal_nodraw": "common/portalnodraw",
+    "hint": "common/hint",
+    "skip": "common/skip",
+    "trigger": "common/trigger",
+    "shadowcaster": "common/caulk",
+    "sun_volume": "common/caulk",
+}
+
+# CoD2 surface names -> `surfaceparm` words that exist in UO's stock shaders
+UO_SURFACEPARMS = {
+    "metal": "metal", "wood": "wood", "dirt": "dirt", "grass": "grass", "snow": "snow", "glass": "glass", "ice": "ice",
+    "concrete": "concrete", "brick": "brick", "rock": "rock", "gravel": "gravel", "carpet": "carpet", "paper": "paper",
+    "plaster": "plaster", "foliage": "foliage", "cloth": "cloth", "sand": "sand",
+    "asphalt": "concrete", "bark": "wood", "mud": "dirt", "ceramic": "concrete",
+}
+
+DEFAULT_SKY = "skies/foy"   # stock UO sky shader used when the Source map has no convertible 2d sky
+
+
+def uoTexture(texture: str) -> str:
+    """Texture name as q3map wants it in a brush face / patch: tool textures map to common/*, converted materials to corvid/<name>,
+    stock UO shaders (anything with a '/') stay as they are."""
+    if texture in TOOL_TEXTURES:
+        return TOOL_TEXTURES[texture]
+    if "/" in texture:
+        return texture
+    return f"{UO_TEXTURE_PREFIX}/{texture}"
+
+
+def pow2(n: float, cap: int = MAX_TEX) -> int:
+    n = max(4, int(n))
+    return min(cap, 1 << int(round(log2(n))))
+
+
+def uoSizes(matSizes: dict) -> dict:
+    """Size of the image q3map will see for each material (power of two, <= MAX_TEX): the texel unit of the face texdef."""
+    return {k: vec2(pow2(v.x), pow2(v.y)) for k, v in matSizes.items()}
+
+
+# ---------------------------------------------------------------- images
+
+def _save_tga(img: Image.Image, dest: str, alpha: bool):
+    w, h = img.size
+    nw, nh = pow2(w), pow2(h)
+    if (nw, nh) != (w, h):
+        img = img.resize((nw, nh), Image.LANCZOS)
+    (img.convert("RGBA") if alpha else img.convert("RGB")).save(dest)
+
+
+def write404(dest: str):
+    img = Image.new("RGB", (64, 64), (255, 0, 255))
+    px = img.load()
+    for y in range(64):
+        for x in range(64):
+            if ((y // 8) & 1) ^ ((x // 8) & 1):
+                px[x, y] = (0, 255, 0)
+    img.save(dest)
+
+
+def convertImagesUo(matData: dict, vmts: dict, outDir: str, overlayTextures=None, progress: Progress = None) -> dict:
+    """One TGA per material: `<outDir>/<material>.tga` (the material name is the shader / image name used in the map).
+    Returns {material: (has_alpha, found)}."""
+    from .AssetConverter import convertImage
+    from .AssetExporter import textureKey
+    if progress is None:
+        progress = Progress()
+    os.makedirs(outDir, exist_ok=True)
+    write404(f"{outDir}/404.tga")
+    vtfData = matData["vtfData"]
+    alphaMaps = set(matData["colorMapsAlpha"])
+    out = {}
+    total = len(vmts)
+    for i, (name, vmt) in enumerate(vmts.items()):
+        progress.current(i + 1, total)
+        try:
+            mat = vmt[list(vmt)[0]]
+        except Exception:
+            continue
+        key = textureKey(mat["$basetexture"]) if "$basetexture" in mat else None
+        data = vtfData.get(key) if key else None
+        dest = f"{outDir}/{name}.tga"
+        if data is None:
+            write404(dest)
+            out[name] = (False, False)
+            continue
+        hasAlpha = key in alphaMaps
+        tmp = dest + ".png"
+        convertImage(data, tmp, "rgba" if hasAlpha else "rgb")
+        with Image.open(tmp) as im:
+            im.load()
+            _save_tga(im, dest, hasAlpha)
+        os.remove(tmp)
+        out[name] = (hasAlpha, True)
+    return out
+
+
+# ---------------------------------------------------------------- shaders
+
+def createMaterialShaders(vmts: dict, images: dict, waterMats=(), overlayMats=None) -> str:
+    """The .shader script for the materials that need one (surface parms, alpha test, translucency, water, decals).
+    Plain opaque materials get none: q3map / the engine use `textures/corvid/<name>.tga` with the default lightmapped shader."""
+    from .AssetExporter import surfaceType
+    overlayMats = overlayMats or set()
+    out = []
+    for name, vmt in vmts.items():
+        try:
+            shader = list(vmt)[0]
+            mat = vmt[shader]
+        except Exception:
+            continue
+        parms = []
+        if "$surfaceprop" in mat:
+            surf = surfaceType(mat["$surfaceprop"].strip(), "CoD2")["surface"]
+            if surf in UO_SURFACEPARMS:
+                parms.append(UO_SURFACEPARMS[surf])
+        isWater = name in waterMats or shader == "water" or "%compilewater" in mat or "%compileslime" in mat
+        alphaTest = ("$alphatest" in mat) and not isWater
+        translucent = ("$translucent" in mat or "$alpha" in mat) and not alphaTest and not isWater
+        decal = name in overlayMats
+        if not (parms or isWater or alphaTest or translucent or decal):
+            continue
+        tex = f"textures/{UO_TEXTURE_PREFIX}/{name}.tga"
+        lines = [f"textures/{UO_TEXTURE_PREFIX}/{name}", "{", f"\tqer_editorimage {tex}"]
+        for p in parms:
+            lines.append(f"\tsurfaceparm {p}")
+        if isWater:
+            lines += ["\tsurfaceparm trans", "\tsurfaceparm nonsolid", "\tsurfaceparm water", "\tsurfaceparm nolightmap", "\tsurfaceparm noshadow",
+                      "\tsort water", "\t{", f"\t\tmap {tex}", "\t\tblendFunc blend", "\t\talphaGen const 0.6", "\t\trgbGen identity",
+                      "\t\ttcMod scroll 0.02 0.01", "\t}"]
+        elif alphaTest:
+            lines += ["\tsurfaceparm trans", "\tsurfaceparm nomarks", "\t{", f"\t\tmap {tex}", "\t\talphaFunc GE128", "\t\tdepthWrite", "\t\trgbGen identity",
+                      "\tnextbundle", "\t\tmap $lightmap", "\t}"]
+        elif translucent or decal:
+            lines += ["\tsurfaceparm trans", "\tsurfaceparm nonsolid" if decal else "\tsurfaceparm nomarks", "\tpolygonOffset" if decal else "",
+                      "\t{", f"\t\tmap {tex}", "\t\tblendFunc blend", "\t\trgbGen identity", "\t}"]
+        else:
+            lines += ["\t{", f"\t\tmap {tex}", "\t\trgbGen identity", "\tnextbundle", "\t\tmap $lightmap", "\t}"]
+        lines = [l for l in lines if l != ""]
+        lines.append("}")
+        out.append("\n".join(lines))
+    return "\n\n".join(out) + ("\n" if out else "")
+
+
+# ---------------------------------------------------------------- sky
+
+SKY_FACES = ("rt", "lf", "ft", "bk", "up", "dn")
+
+
+def skyShaderText(mapName: str, env: str = "", sunfile: str = "") -> str:
+    """Shader of the sealing sky shell (`textures/corvid/<map>_sky`). env = the env/ cubemap prefix, default env/<map> (our converted sky)."""
+    env = env or f"env/{mapName}"
+    body = ["\tsurfaceparm sky", "\tsurfaceparm noimpact", "\tsurfaceparm nolightmap", "\tsurfaceparm nomarks", f"\tskyParms {env} 512 -"]
+    if sunfile:
+        body.append(f"\tsunfile {sunfile}")
+    return "\n".join([f"textures/{UO_TEXTURE_PREFIX}/{mapName}_sky", "{", *body, "}"]) + "\n"
+
+
+def exportSkyboxUo(skyName, mapName, worldSpawnSettings, dir, outDir) -> bool:
+    """Convert the Source 2d sky to the six UO env images (env/<map>_<rt|lf|ft|bk|up|dn>.tga). Returns False when the sky could not be
+    converted (the map then uses the stock UO sky shader). Reuses the generic sky reader, which writes `<map>_sky_<face>.tga` next to the textures."""
+    from .AssetExporter import exportSkybox
+    tmp = f"{outDir}/texture_assets/corvid"
+    os.makedirs(tmp, exist_ok=True)
+    exportSkybox(skyName, mapName, worldSpawnSettings, dir, "CoD2", outDir)
+    faces = {}
+    for f in SKY_FACES:
+        p = f"{tmp}/{mapName}_sky_{f}.tga"
+        if not os.path.exists(p):
+            return False
+        faces[f] = p
+    os.makedirs(f"{outDir}/uo/env", exist_ok=True)
+    for f, p in faces.items():
+        with Image.open(p) as im:
+            im.load()
+            im.convert("RGB").save(f"{outDir}/uo/env/{mapName}_{f}.tga")
+    return True
+
+
+# ---------------------------------------------------------------- entities
+
+def convertSpawnerUo(entity, scale=1.0):
+    """Source player spawns -> the UO multiplayer spawn classes of every stock gametype (one map runs under dm / tdm / sd / bas)."""
+    from . import MapExporter  # noqa: F401  (cod.Entity lives in the CoDMap package)
+    import modules.CoDMap.CoDMap as cod
+    cls = entity["classname"]
+    origin = VecFromStr(entity["origin"], 3) * scale
+    origin.z += 32
+    yaw = 0.0
+    if "angles" in entity:
+        yaw = VecFromStr(entity["angles"], 3).y
+    angles = f"0 {yaw:g} 0"
+    if cls in ("info_player_allies", "info_player_counterterrorist"):
+        team = "allies"
+    elif cls in ("info_player_axis", "info_player_terrorist"):
+        team = "axis"
+    elif cls in ("info_player_deathmatch", "info_deathmatch_spawn", "info_player_start"):
+        team = "dm"
+    else:
+        return None
+    names = {
+        "allies": ["mp_teamdeathmatch_spawn", "mp_searchanddestroy_spawn_allied", "mp_gmi_bas_allies_spawn", "mp_deathmatch_spawn"],
+        "axis": ["mp_teamdeathmatch_spawn", "mp_searchanddestroy_spawn_axis", "mp_gmi_bas_axis_spawn", "mp_deathmatch_spawn"],
+        "dm": ["mp_deathmatch_spawn", "mp_teamdeathmatch_spawn"],
+    }[team]
+    return [cod.Entity({"classname": n, "origin": origin, "angles": angles}) for n in names]
+
+
+def intermissionEntities(origin: vec3):
+    import modules.CoDMap.CoDMap as cod
+    return [cod.Entity({"classname": c, "origin": origin, "angles": "60 0 0"})
+            for c in ("mp_deathmatch_intermission", "mp_teamdeathmatch_intermission", "mp_searchanddestroy_intermission", "mp_gmi_bas_intermission")]
+
+
+def convertLightUo(entity, scale, color, brightness):
+    """Q3 point light: `light` = radius-like intensity (q3map: 300 is a normal room light), `_color` rgb 0..1."""
+    import modules.CoDMap.CoDMap as cod
+    return cod.Entity({
+        "classname": "light",
+        "origin": VecFromStr(entity["origin"], 3) * scale,
+        "_color": color,
+        "light": int(max(50, min(2000, brightness))),
+    })
+
+
+GSC = """// generated by corvid (UO target): {name}
+main()
+{{
+	maps\\mp\\_load::main();
+
+	game["allies"] = "american";
+	game["axis"] = "german";
+	game["american_soldiertype"] = "airborne";
+	game["american_soldiervariation"] = "normal";
+	game["german_soldiertype"] = "wehrmacht";
+	game["german_soldiervariation"] = "normal";
+	game["attackers"] = "allies";
+	game["defenders"] = "axis";
+	game["layoutimage"] = "default";
+	game["bas_layoutimage"] = "default";
+	game["compass_range"] = {compass};
+}}
+"""
+
+
+def gscText(mapName: str, extent: float) -> str:
+    return GSC.format(name=mapName, compass=int(max(extent, 1024) * 1.1))

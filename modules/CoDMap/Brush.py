@@ -1,6 +1,7 @@
 from io import TextIOWrapper
 from typing import List
 from .Face import Face
+from . import Format
 
 class Brush:
     faces: List[Face]
@@ -16,6 +17,8 @@ class Brush:
         self.layer = None
 
     def __str__(self) -> str:
+        if Format.isUo():
+            return "{\n" + "".join(str(f) + "\n" for f in self.faces) + "}\n"
         res = "{\n"
 
         if self.layer is not None:
@@ -39,6 +42,9 @@ class Brush:
         return f"<Brush object at {address}>"
     
     def Save(self, file: TextIOWrapper):
+        if Format.isUo():
+            file.write(str(self))
+            return
         file.write("{\n")
 
         if self.layer is not None:

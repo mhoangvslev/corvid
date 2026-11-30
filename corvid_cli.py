@@ -1,0 +1,54 @@
+"""Headless Corvid: convert a VMF without the GUI.
+
+    python corvid_cli.py map.vmf --game UO --name dunkirk --out out/ [--source DIR]... [--vpk FILE.vpk]... [--scale 1.0 1.0]
+
+`--source` / `--vpk` mount Source content (materials/, models/ ...) the map uses; without them every material becomes the 404 texture.
+The result is written to <out>/<name>_<game>/ like the GUI does (UO: <out>/<name>_UO/uo/... is a ready-to-zip pk3 tree, the .map is in map_source/).
+"""
+import argparse
+import os
+import sys
+
+from glm import vec3
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from modules.MapExporter import exportMap  # noqa: E402
+from modules.Progress import Progress  # noqa: E402
+
+GAMES = ("UO", "CoD2", "CoD4", "WaW", "BO3")
+
+
+def convert(vmf: str, game: str, name: str, out: str, sources=(), vpks=(), scale=(1.0, 1.0), progress=None) -> str:
+    """Run one conversion and return the output directory."""
+    if game not in GAMES:
+        raise SystemExit(f"unknown game {game!r}, expected one of {GAMES}")
+    outDir = os.path.join(out, f"{name}_{game}").replace("\\", "/")
+    for d in ("map_source", "model_export/corvid", "source_data", "texture_assets/corvid"):
+        os.makedirs(f"{outDir}/{d}", exist_ok=True)
+    if game != "BO3":
+        os.makedirs(f"{outDir}/bin", exist_ok=True)
+    with open(vmf, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    mapPath = f"{outDir}/map_source/{name}.map"
+    with open(mapPath, "w", newline="\n") as f:
+        exportMap(text, list(vpks), list(sources), game, False, False, name, scale=vec3(scale[0], scale[0], scale[1]), file=f,
+                  outputDir=outDir, progress=progress or Progress(on_log=print))
+    return outDir
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("vmf")
+    ap.add_argument("--game", default="UO", choices=GAMES)
+    ap.add_argument("--name", help="map name (default: the vmf file name, lower case)")
+    ap.add_argument("--out", default="out")
+    ap.add_argument("--source", action="append", default=[], help="Source game directory to mount (repeatable)")
+    ap.add_argument("--vpk", action="append", default=[], help="Source VPK (the *_dir.vpk) to mount (repeatable)")
+    ap.add_argument("--scale", nargs=2, type=float, default=[1.0, 1.0], metavar=("XY", "Z"))
+    a = ap.parse_args(argv)
+    name = (a.name or os.path.splitext(os.path.basename(a.vmf))[0]).lower()
+    print(convert(a.vmf, a.game, name, a.out, a.source, a.vpk, a.scale))
+
+
+if __name__ == "__main__":
+    main()

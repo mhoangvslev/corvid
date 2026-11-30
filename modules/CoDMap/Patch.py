@@ -1,6 +1,7 @@
 from io import TextIOWrapper
 from glm import vec2, vec3
 from ..Static import Vec2Str
+from . import Format
 import numpy as np
 from math import ceil
 from typing import List, Tuple, Union
@@ -112,7 +113,22 @@ class Patch:
 
         return tris
 
+    def uoStr(self) -> str:
+        """patchDef5 (UO / q3map bezier patch: rows and cols odd, >= 3, <= 32): ( rows cols contents 0 0 0 4 ) then rows of ( x y z s t r g b a 0 )."""
+        rows, cols = len(self.verts), len(self.verts[0])
+        res = "{\npatchDef5\n{\n" + Format.uoTexture(self.texture) + "\n" + f"( {rows} {cols} 0 0 0 0 4 )\n(\n"
+        for row in self.verts:
+            res += "( "
+            for v in row:
+                r, g, b, a = v.color if v.color is not None else (255, 255, 255, 255)
+                res += f"( {Vec2Str(v.pos)} {Vec2Str(v.uv)} {int(r)} {int(g)} {int(b)} {int(a)} 0 ) "
+            res += ")\n"
+        res += ")\n}\n}\n"
+        return res
+
     def __str__(self) -> str:            
+        if Format.isUo():
+            return self.uoStr()
         res = (
             "{\n"
             + self.type + "\n"
@@ -139,6 +155,9 @@ class Patch:
         return res
     
     def Save(self, file: TextIOWrapper):
+        if Format.isUo():
+            file.write(self.uoStr())
+            return
         file.write("{\n")
         file.write(self.type + "\n")
         file.write("{\n")
