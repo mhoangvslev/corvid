@@ -1,0 +1,102 @@
+"""Layer: pure logic / offline. The UO writer emits q3map syntax, and a whole VMF converts end to end (no game files needed: every material is the 404 image).
+
+    corvid_venv_win/Scripts/python.exe -m unittest discover uo_tests
+Negative control: with the format left on "iw" the same objects print the CoD2 dialect (`iwmap 4` header, lightmap fields), which q3map cannot read."""
+import io
+import os
+import re
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+from glm import vec2, vec3
+import modules.CoDMap.CoDMap as cod
+from modules.CoDMap import Format
+from modules import Uo
+import make_test_vmf
+
+
+class Writer(unittest.TestCase):
+    def tearDown(self):
+        Format.setFormat("iw")
+
+    def test_face_line_is_q3(self):
+        Format.setFormat("uo")
+        f = cod.Face(vec3(0, 1024, 0), vec3(512, 1024, 0), vec3(512, 0, 0), "abcd_wall")
+        self.assertEqual(str(f), "( 0 1024 0 ) ( 512 1024 0 ) ( 512 0 0 ) corvid/abcd_wall 0 0 0 0.25 0.25 0 0 0")
+
+    def test_tool_textures_map_to_stock_shaders(self):
+        for tool, stock in (("caulk", "common/caulk"), ("clip", "common/clip"), ("clip_water", "common/water"), ("ladder", "common/ladder"), ("trigger", "common/trigger")):
+            self.assertEqual(Uo.uoTexture(tool), stock)
+        self.assertEqual(Uo.uoTexture("skies/foy"), "skies/foy")                 # a stock UO shader stays as it is
+        self.assertEqual(Uo.uoTexture("1234abcd_wall"), "corvid/1234abcd_wall")
+
+    def test_patch_is_patchdef5(self):
+        Format.setFormat("uo")
+        p = cod.Patch(texture="m", size=(3, 3))
+        for r in range(3):
+            p.verts.append([cod.PatchVert(vec3(c * 8, r * 8, 0), vec2(c, r), vec2(0, 0)) for c in range(3)])
+        text = str(p)
+        self.assertTrue(text.startswith("{\npatchDef5\n{\ncorvid/m\n( 3 3 0 0 0 0 4 )\n(\n"), text[:80])
+        self.assertEqual(len(re.findall(r"\( \(", text)), 3)
+        self.assertEqual(text.count("255 255 255 255 0 )"), 9)
+
+    def test_negative_control_iw_dialect(self):
+        Format.setFormat("iw")
+        self.assertIn("lightmap_gray", str(cod.Face(vec3(0, 0, 0), vec3(1, 0, 0), vec3(0, 1, 0), "x")))
+
+    def test_pow2(self):
+        self.assertEqual([Uo.pow2(n) for n in (3, 60, 100, 512, 700, 4096)], [4, 64, 128, 512, 512, 1024])
+
+
+class EndToEnd(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from modules.MapExporter import exportMap
+        from modules.Progress import Progress
+        cls.tmp = tempfile.TemporaryDirectory()
+        out = cls.tmp.name.replace("\\", "/")
+        for d in ("map_source", "texture_assets/corvid", "source_data", "model_export/corvid"):
+            os.makedirs(f"{out}/{d}", exist_ok=True)
+        buf = io.StringIO()
+        logs = []
+        exportMap(make_test_vmf.make_vmf(), [], [], "UO", False, False, "cvuo_t", scale=vec3(1, 1, 1), file=buf, outputDir=out, progress=Progress(on_log=logs.append))
+        cls.out, cls.text, cls.logs = out, buf.getvalue(), logs
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_no_iw_header_and_a_patch(self):
+        self.assertFalse(self.text.startswith("iwmap"))
+        self.assertEqual(self.text.count("patchDef5"), 1)                          # the displacement, as a 5 x 5 bezier patch
+        self.assertIn("( 5 5 0 0 0 0 4 )", self.text)
+
+    def test_water_top_face_is_the_material_the_rest_common_water(self):
+        slab = self.text.split("// brush 2\n")[1].split("// brush 3")[0]
+        faces = [l for l in slab.splitlines() if l.startswith("(")]
+        self.assertEqual(len(faces), 6)
+        self.assertEqual(sum("common/water" in l for l in faces), 5)
+        self.assertEqual(sum("corvid/" in l for l in faces), 1)
+
+    def test_entities(self):
+        classes = re.findall(r'"classname" "(\w+)"', self.text)
+        for c in ("mp_teamdeathmatch_spawn", "mp_searchanddestroy_spawn_allied", "mp_searchanddestroy_spawn_axis", "mp_gmi_bas_allies_spawn",
+                  "mp_deathmatch_spawn", "mp_teamdeathmatch_intermission", "mp_gmi_bas_intermission", "light"):
+            self.assertIn(c, classes)
+        self.assertEqual(classes.count("mp_teamdeathmatch_spawn"), 4)
+        self.assertNotIn("misc_model", classes)                                     # props are reported, not converted
+        self.assertTrue(any("prop entities are not converted" in l for l in self.logs))
+
+    def test_asset_tree(self):
+        for rel in ("uo/textures/corvid/404.tga", "uo/maps/mp/cvuo_t.gsc", "uo/scripts/corvid_cvuo_t.shader"):
+            self.assertTrue(os.path.exists(f"{self.out}/{rel}"), rel)
+        shader = open(f"{self.out}/uo/scripts/corvid_cvuo_t.shader", encoding="latin-1").read()
+        self.assertIn("surfaceparm water", shader)
+        self.assertIn("skyParms env/foy 512 -", shader)                            # no convertible 2d sky: the stock one
+
+
+if __name__ == "__main__":
+    unittest.main()
