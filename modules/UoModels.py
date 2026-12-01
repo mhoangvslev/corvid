@@ -167,6 +167,7 @@ def convertAll(models, modelData, materialNames, instances: dict, scale, outDir,
             continue
         ready.append((entry["instances"] * extent, m, ex))
     ready.sort(key=lambda x: -x[0])
+    used = set()                                       # material keys of the kept models: the other model skins are not shipped
     for rank, (score, m, ex) in enumerate(ready):
         entry = report[m]
         if rank >= cfg["max_models"]:
@@ -179,10 +180,17 @@ def convertAll(models, modelData, materialNames, instances: dict, scale, outDir,
             with open(p, "wb") as f:
                 f.write(data)
         entry["status"] = "converted"
+        used.update(ex["mats"][mi] for mi in ex["surfaces"] if mi < len(ex["mats"]))
         entry["bytes"] = sum(len(d) for d in files.values())
     kept = sum(1 for v in report.values() if v["status"] == "converted")
     report_budget = {"slots_total": MODEL_SLOTS_TOTAL, "measured_max_loadable": MODEL_SLOTS_MEASURED_MAX, "safety_margin": MODEL_SAFETY_MARGIN,
                      "budget": cfg["max_models"], "models_used_by_map": kept, "distinct_models_wanted": len(wanted)}
     progress.log(f"UO model budget: {kept} models placed of {len(wanted)} wanted; budget {cfg['max_models']} (measured loadable {MODEL_SLOTS_MEASURED_MAX} of {MODEL_SLOTS_TOTAL} slots, margin {MODEL_SAFETY_MARGIN})")
     convertAll.budget = report_budget
+    skins = os.path.join(outDir, "uo", "skins", "corvid")
+    if os.path.isdir(skins):
+        keep = {os.path.basename(matName(k)) for k in used} | {"404.tga"}
+        for f in os.listdir(skins):
+            if f not in keep:
+                os.remove(os.path.join(skins, f))
     return report
