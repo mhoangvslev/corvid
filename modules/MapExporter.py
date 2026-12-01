@@ -139,6 +139,7 @@ def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game
             )
     
     if game == "UO":
+        res.subdiv = Uo.adaptiveSubdivision(res)
         if thickness > 0 and outward is not None:
             return [p for sk in Uo.thickenDisplacement(res, thickness, outward) for p in Uo.splitLargePatch(sk)]
         return Uo.splitLargePatch(res)
@@ -219,6 +220,7 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
 
     # UO: a displacement brush keeps its planes (volume, reveals). Its underside (the side opposite the displaced one) is never seen and can be thousands of
     # units wide (beach terrain): q3map fails with "Lightmap allocation failed" on such a visible face, so it becomes nodraw.
+    thickApplied = False
     dispOut = None
     if game == "UO" and brush.hasDisp:
         for s0 in brush.sides:
@@ -251,7 +253,10 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
                 opp = [abs(dot(dispOut, o.p1 - side.p1)) for o in brush.sides if not o.hasDisp and dot(normalize(-o.normal()), dispOut) < -0.5]
                 sc = (scale.x + scale.y + scale.z) / 3.0 if hasattr(scale, "x") else float(scale)
                 thick = max(Uo.THICK_MIN, min(Uo.THICK_MAX, (min(opp) if opp else Uo.THICK_MIN) * sc))
+            nJobs = len(Uo._JOBS)
             resPatch.append(convertDisplacement(side, matSizes, origin, scale, game, thickness=thick, outward=dispOut))
+            if len(Uo._JOBS) > nJobs:
+                thickApplied = True
             if game == "UO":
                 # the displaced side's plane stays as a nodraw face (the patch is what is drawn), so the brush keeps its volume: thickness, collision, visible reveals
                 faces.append(cod.Face((side.p1 - origin) * scale, (side.p2 - origin) * scale, (side.p3 - origin) * scale, "caulk"))
@@ -317,6 +322,12 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
 
     if brush.hasDisp and game != "UO":
         return resPatch
+
+    if thickApplied:
+        # the rim patches are this wall's visible edges: the planar reveals would draw them twice and cost draw indexes (q3map MAX_MAP_DRAW_INDEXES); keep them as nodraw volume
+        for f in faces:
+            if f.texture not in Uo.TOOL_TEXTURES and f.texture != "caulk" and "/" not in f.texture:
+                f.texture = "caulk"
 
     if game == "UO" and (brush.hasDisp or Uo.isDetail(brush, faces, world)):
         for f in faces:

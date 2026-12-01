@@ -50,7 +50,7 @@ class Thicken(unittest.TestCase):
         Uo.thickenDisplacement(grid_patch(), 8.0, vec3(0, -1, 0))
         rims = Uo.rimPatches()
         self.assertEqual(len(rims), 4)
-        self.assertTrue(all(len(r.verts) == 3 and len(r.verts[0]) == 5 for r in rims))     # front edge, middle, back edge x 5 points
+        self.assertTrue(all(len(r.verts) == 3 and len(r.verts[0]) == 3 for r in rims))     # front edge, middle, back edge x (corner, middle, corner): the edges of a flat wall are straight
         ys = sorted({round(float(v.pos.y), 3) for r in rims for row in r.verts for v in row})
         self.assertEqual(ys, [0.0, 4.0, 8.0])
 

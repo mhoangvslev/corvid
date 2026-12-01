@@ -466,10 +466,12 @@ THICKEN = True
 THICKEN_MAX_ABS_Z = 0.7          # outward normal |z| below this = a wall
 THICK_MIN, THICK_MAX = 4.0, 32.0
 _JOBS = []
-THICKEN_MAX_JOBS = int(os.environ.get("CORVID_UO_MAX_THICK", 350))   # walls thickened at most (q3map MAX_MAP_DRAW_INDEXES: see UO_TARGET.md)
+THICKEN_MAX_JOBS = int(os.environ.get("CORVID_UO_MAX_THICK", 100000))   # walls thickened at most (q3map MAX_MAP_DRAW_INDEXES: see UO_TARGET.md)
 # q3map stops with MAX_MAP_DRAW_INDEXES when ~900 walls get 3 extra patches each at the front tessellation (16): back skins and the thin rim strips are tessellated coarser
 BACK_SUBDIVISION = 32
-RIM_SUBDIVISION = 128
+RIM_SUBDIVISION = 256
+# q3map: MAX_MAP_DRAW_INDEXES = 262144 (measured: the BSP's lump 8 is 4 bytes per index; a build with 350 thickened walls used 258652 of them)
+MAX_DRAW_INDEXES = 262144
 
 
 def resetThickening():
@@ -517,8 +519,27 @@ def backSkin(front, thickness: float, outward: vec3):
     for i, row in enumerate(front.verts):
         back.verts.append([PatchVert(vec3(g[i][j] - nm[i][j] * thickness), copy.copy(v.uv), copy.copy(v.lm), v.color) for j, v in enumerate(row)])
     back.verts = back.verts[::-1]
-    back.subdiv = BACK_SUBDIVISION
+    back.subdiv = max(BACK_SUBDIVISION, front.subdiv or 0)
+    if flatness(back) < FLAT_COARSE and _span(back) <= MAX_PATCH_SPAN:      # a 3x3 patch cannot be split any more: only when it is small enough for q3map
+        coarsen(back)
     return back
+
+
+FLAT_COARSE = 2.0       # a back skin / rim whose control points lie within this many units of a plane / line is reduced to its 3 x 3 / 3 x 3 corner-mid-corner points
+
+
+def coarsen(patch):
+    """Keep every other control point of the grid ((n-1)/2 + 1 per side, e.g. 5x5 -> 3x3): a flat skin loses nothing and costs a fraction of the draw indexes."""
+    n, m = len(patch.verts), len(patch.verts[0])
+    if n >= 5 and m >= 5:
+        ri = list(range(0, n, n // 2 if n == 5 else (n - 1) // 2))[:3] if n in (5, 9, 17) else None
+        if n in (5, 9, 17):
+            step = (n - 1) // 2
+            ri = [0, step, n - 1]
+            ci = [0, (m - 1) // 2, m - 1]
+            patch.verts = [[patch.verts[i][j] for j in ci] for i in ri]
+            patch.size = (3, 3)
+    return patch
 
 
 def _edges(g):
@@ -580,11 +601,41 @@ def rimPatches() -> list:
                     rows[r].append(PatchVert(vec3(pos), copy.copy(v.uv), copy.copy(v.lm), v.color))
             rim.verts = rows
             rim.subdiv = RIM_SUBDIVISION
+            if len(e) in (5, 9, 17) and max(abs(float(dot(cross(e[-1] - e[0], p - e[0]), cross(e[-1] - e[0], p - e[0])))) for p in e) ** 0.5 < FLAT_COARSE * float(max(abs(e[-1].x - e[0].x), abs(e[-1].y - e[0].y), abs(e[-1].z - e[0].z)) or 1):
+                for r in range(3):                                  # a straight edge: corners and middle are enough
+                    rows[r] = [rows[r][0], rows[r][len(e) // 2], rows[r][-1]]
+                rim.size = (3, 3)
             # orientation: the rim's normal, cross(row direction, column direction), must point away from the patch centre
-            rd = rows[2][len(e) // 2].pos - rows[0][len(e) // 2].pos
+            k = len(rows[0]) // 2
+            rd = rows[2][k].pos - rows[0][k].pos
             cd = rows[0][-1].pos - rows[0][0].pos
-            mid = rows[0][len(e) // 2].pos
+            mid = rows[0][k].pos
             if dot(cross(rd, cd), mid - centre) < 0:
                 rim.verts = rim.verts[::-1]
             out.append(rim)
     return out
+
+
+def flatness(patch) -> float:
+    """Largest distance of any control point from the plane through three of the grid's corners (world units): 0 = a flat sheet."""
+    from glm import cross, normalize, dot
+    g = _grid(patch)
+    a, b, c = g[0][0], g[0][-1], g[-1][0]
+    n = cross(b - a, c - a)
+    if not (n.x or n.y or n.z):
+        return 1e9
+    n = normalize(n)
+    return float(max(abs(dot(n, p - a)) for row in g for p in row))
+
+
+def adaptiveSubdivision(patch) -> int:
+    """Tessellation step (world units per step, bigger = fewer triangles) from how bent the patch is: a flat sheet needs no inner subdivision, a strongly displaced one keeps 16.
+    Draw indexes are the scarce resource of a UO BSP (MAX_DRAW_INDEXES), and a flat wall tessellated at 16 wastes them."""
+    d = flatness(patch)
+    if d < 2.0:
+        return 256
+    if d < 6.0:
+        return 64
+    if d < 16.0:
+        return 32
+    return 16
