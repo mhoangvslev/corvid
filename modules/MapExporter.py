@@ -72,7 +72,7 @@ def getDispPoints(p1: vec3, p2: vec3, uv1: vec2, uv2: vec2, power: int):
         ))
     return res
 
-def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game="WaW"):
+def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game="WaW", thickness=0.0, outward=None):
     points = side.points
     if game == "UO" and side.material.startswith("tools"):
         return None  # a tool texture (nodraw, clip ...) on a displacement: q3map crashes on a patch whose shader has no image, and a nodraw patch draws nothing
@@ -139,6 +139,8 @@ def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game
             )
     
     if game == "UO":
+        if thickness > 0 and outward is not None:
+            return [p for sk in Uo.thickenDisplacement(res, thickness, outward) for p in Uo.splitLargePatch(sk)]
         return Uo.splitLargePatch(res)
 
     if (game == "CoD4" or game == "CoD2") and numVerts == 17:
@@ -243,7 +245,13 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
             sideDict[side.id] = side
         
         if side.hasDisp:
-            resPatch.append(convertDisplacement(side, matSizes, origin, scale, game))
+            thick = 0.0
+            if game == "UO" and Uo.THICKEN and dispOut is not None and abs(dispOut.z) < Uo.THICKEN_MAX_ABS_Z:
+                # brush thickness along the displaced side: distance to the opposite side plane, clamped
+                opp = [abs(dot(dispOut, o.p1 - side.p1)) for o in brush.sides if not o.hasDisp and dot(normalize(-o.normal()), dispOut) < -0.5]
+                sc = (scale.x + scale.y + scale.z) / 3.0 if hasattr(scale, "x") else float(scale)
+                thick = max(Uo.THICK_MIN, min(Uo.THICK_MAX, (min(opp) if opp else Uo.THICK_MIN) * sc))
+            resPatch.append(convertDisplacement(side, matSizes, origin, scale, game, thickness=thick, outward=dispOut))
             if game == "UO":
                 # the displaced side's plane stays as a nodraw face (the patch is what is drawn), so the brush keeps its volume: thickness, collision, visible reveals
                 faces.append(cod.Face((side.p1 - origin) * scale, (side.p2 - origin) * scale, (side.p3 - origin) * scale, "caulk"))
@@ -851,6 +859,7 @@ def exportMap(
         progress = Progress()
     outDir = outputDir
     uo = game == "UO"
+    Uo.resetThickening()
     codFormat.setFormat("uo" if uo else "iw")
 
     mapData = readMap(vmfString)
@@ -1231,6 +1240,12 @@ def exportMap(
     if AABBmin.x > AABBmax.x:
         AABBmin = vec3(0, 0, 0)
         AABBmax = vec3(0, 0, 0)
+
+    if uo:
+        rims = Uo.rimPatches()
+        for rim in rims:
+            world.geo.append(rim)
+        progress.log(f"UO: {len(Uo._JOBS)} thickened displacement walls, {len(rims)} rim patches.")
 
     # create sky brushes and other necessary stuff
     skyBrushes, volumes = createSkyBrushes(AABBmin, AABBmax, mapName, game)

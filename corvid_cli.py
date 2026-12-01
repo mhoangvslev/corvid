@@ -67,13 +67,15 @@ def main(argv=None):
     ap.add_argument("--uo-prop-min-size", type=float, default=16.0, help="UO props: skip models whose largest side is below this many units (default 16)")
     ap.add_argument("--uo-max-models", type=int, default=110, help="UO props: at most this many distinct models (best = instances x size); the engine loads at most 142 on an empty server, 110 leaves room for players")
     ap.add_argument("--uo-max-instances", type=int, default=900, help="UO props: at most this many placed misc_model entities, biggest first (the renderer draws at most 1021 visible models per frame)")
+    ap.add_argument("--no-uo-thicken", action="store_true", help="UO: do not give wall displacements a back skin and rim patches")
     ap.add_argument("--scale", nargs=2, type=float, default=[1.0, 1.0], metavar=("XY", "Z"))
     a = ap.parse_args(argv)
     if a.profile:
         v, d = profileMounts(a.profile, a.steam_library)
         a.vpk += v
         a.source += d
-    from modules import UoModels
+    from modules import UoModels, Uo
+    Uo.THICKEN = not a.no_uo_thicken
     UoModels.CONFIG.update(enabled=a.uo_props, min_size=a.uo_prop_min_size, max_models=a.uo_max_models, max_instances=a.uo_max_instances)
     name = (a.name or os.path.splitext(os.path.basename(a.vmf))[0]).lower()
     print(convert(a.vmf, a.game, name, a.out, a.source, a.vpk, a.scale))

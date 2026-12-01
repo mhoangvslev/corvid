@@ -456,3 +456,127 @@ def rankInstances(entities, report: dict, max_instances: int, scale=1.0) -> set:
         cands.append((-rec.get("extent", 0.0) * sc, len(cands), id(e)))
     cands.sort()
     return {i for _, _, i in cands[:max_instances]}
+
+
+# ---------------------------------------------------------------- thickened displacement patches
+# A Source displacement is a surface with a boundary; the brush it belongs to (a torn wall, a window opening) is only a flat slab, so edge-on the wall is a 1-pixel sheet.
+# For walls (outward normal not near +-z) the patch gets a back skin offset by the brush's thickness and rim patches closing its free edges (q3 patches collide, so
+# the torn wall also has collision). Ground / ceiling displacements stay single sheets: players only see their top.
+THICKEN = True
+THICKEN_MAX_ABS_Z = 0.7          # outward normal |z| below this = a wall
+THICK_MIN, THICK_MAX = 4.0, 32.0
+_JOBS = []
+
+
+def resetThickening():
+    _JOBS.clear()
+
+
+def _grid(patch):
+    return [[vec3(v.pos) for v in row] for row in patch.verts]
+
+
+def _normals(g):
+    """Per control point surface normal of a grid, cross(d/drow, d/dcol) (q3: the side a patch is walked on from)."""
+    from glm import cross, normalize
+    n, m = len(g), len(g[0])
+    out = []
+    for i in range(n):
+        row = []
+        for j in range(m):
+            dr = g[min(i + 1, n - 1)][j] - g[max(i - 1, 0)][j]
+            dc = g[i][min(j + 1, m - 1)] - g[i][max(j - 1, 0)]
+            c = cross(dr, dc)
+            row.append(normalize(c) if (c.x or c.y or c.z) else vec3(0, 0, 1))
+        out.append(row)
+    return out
+
+
+def orientPatch(patch, outward: vec3):
+    """Reverse the rows when the grid's own normal points inwards (against `outward`); returns the patch."""
+    from glm import dot
+    g = _grid(patch)
+    nm = _normals(g)
+    s = sum(dot(nm[i][j], outward) for i in range(len(nm)) for j in range(len(nm[0])))
+    if s < 0:
+        patch.verts = patch.verts[::-1]
+    return patch
+
+
+def backSkin(front, thickness: float, outward: vec3):
+    """The same patch moved by -thickness along its own normals, rows reversed so it faces away from the front."""
+    import copy
+    from .CoDMap.Patch import Patch, PatchVert
+    g = _grid(front)
+    nm = _normals(g)
+    back = Patch(texture=front.texture, size=front.size)
+    for i, row in enumerate(front.verts):
+        back.verts.append([PatchVert(vec3(g[i][j] - nm[i][j] * thickness), copy.copy(v.uv), copy.copy(v.lm), v.color) for j, v in enumerate(row)])
+    back.verts = back.verts[::-1]
+    return back
+
+
+def _edges(g):
+    return [[g[0][j] for j in range(len(g[0]))], [g[-1][j] for j in range(len(g[0]))], [g[i][0] for i in range(len(g))], [g[i][-1] for i in range(len(g))]]
+
+
+def _edge_key(pts):
+    r = lambda p: (round(float(p.x)), round(float(p.y)), round(float(p.z)))
+    a, b, mid = r(pts[0]), r(pts[-1]), r(pts[len(pts) // 2])
+    return (min(a, b), max(a, b), mid)
+
+
+def registerThick(front, thickness: float):
+    """Remember a thickened front skin; the rims are made once every displacement is known (shared edges get none)."""
+    _JOBS.append((front, thickness))
+
+
+def thickenDisplacement(front, thickness: float, outward: vec3) -> list:
+    """front (a Patch in output units) -> [front, back skin] oriented outward; registers the rim job."""
+    orientPatch(front, outward)
+    back = backSkin(front, thickness, outward)
+    registerThick(front, thickness)
+    return [front, back]
+
+
+def rimPatches() -> list:
+    """3 x N patches (front edge, middle, back edge) on every edge of a registered skin that no other registered skin shares."""
+    import copy
+    from glm import cross, dot
+    from .CoDMap.Patch import Patch, PatchVert
+    counts = {}
+    edges_of = []
+    for front, T in _JOBS:
+        g = _grid(front)
+        es = _edges(g)
+        edges_of.append(es)
+        for e in es:
+            counts[_edge_key(e)] = counts.get(_edge_key(e), 0) + 1
+    out = []
+    for (front, T), es in zip(_JOBS, edges_of):
+        g = _grid(front)
+        nm = _normals(g)
+        n, m = len(g), len(g[0])
+        centre = sum((g[i][j] for i in range(n) for j in range(m)), vec3(0)) / float(n * m)
+        idx = [[(0, j) for j in range(m)], [(n - 1, j) for j in range(m)], [(i, 0) for i in range(n)], [(i, m - 1) for i in range(n)]]
+        for e, ix in zip(es, idx):
+            if counts[_edge_key(e)] > 1:
+                continue                                           # shared with a neighbouring displacement: no wall inside the surface
+            if max(max(p[k] for p in e) - min(p[k] for p in e) for k in range(3)) > MAX_PATCH_SPAN:
+                continue                                           # q3map crashes on very large patches (see splitLargePatch)
+            rim = Patch(texture=front.texture, size=(3, len(e)))
+            rows = [[], [], []]
+            for p, (i, j) in zip(e, ix):
+                v = front.verts[i][j]
+                bk = vec3(p - nm[i][j] * T)
+                for r, pos in enumerate((p, (p + bk) * 0.5, bk)):
+                    rows[r].append(PatchVert(vec3(pos), copy.copy(v.uv), copy.copy(v.lm), v.color))
+            rim.verts = rows
+            # orientation: the rim's normal, cross(row direction, column direction), must point away from the patch centre
+            rd = rows[2][len(e) // 2].pos - rows[0][len(e) // 2].pos
+            cd = rows[0][-1].pos - rows[0][0].pos
+            mid = rows[0][len(e) // 2].pos
+            if dot(cross(rd, cd), mid - centre) < 0:
+                rim.verts = rim.verts[::-1]
+            out.append(rim)
+    return out
