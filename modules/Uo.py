@@ -466,6 +466,9 @@ THICKEN = True
 THICKEN_MAX_ABS_Z = 0.7          # outward normal |z| below this = a wall
 THICK_MIN, THICK_MAX = 4.0, 32.0
 _JOBS = []
+# q3map stops with MAX_MAP_DRAW_INDEXES when ~900 walls get 3 extra patches each at the front tessellation (16): back skins and the thin rim strips are tessellated coarser
+BACK_SUBDIVISION = 32
+RIM_SUBDIVISION = 128
 
 
 def resetThickening():
@@ -513,6 +516,7 @@ def backSkin(front, thickness: float, outward: vec3):
     for i, row in enumerate(front.verts):
         back.verts.append([PatchVert(vec3(g[i][j] - nm[i][j] * thickness), copy.copy(v.uv), copy.copy(v.lm), v.color) for j, v in enumerate(row)])
     back.verts = back.verts[::-1]
+    back.subdiv = BACK_SUBDIVISION
     return back
 
 
@@ -572,6 +576,7 @@ def rimPatches() -> list:
                 for r, pos in enumerate((p, (p + bk) * 0.5, bk)):
                     rows[r].append(PatchVert(vec3(pos), copy.copy(v.uv), copy.copy(v.lm), v.color))
             rim.verts = rows
+            rim.subdiv = RIM_SUBDIVISION
             # orientation: the rim's normal, cross(row direction, column direction), must point away from the patch centre
             rd = rows[2][len(e) // 2].pos - rows[0][len(e) // 2].pos
             cd = rows[0][-1].pos - rows[0][0].pos
