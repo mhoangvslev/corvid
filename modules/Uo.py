@@ -466,6 +466,7 @@ THICKEN = True
 THICKEN_MAX_ABS_Z = 0.7          # outward normal |z| below this = a wall
 THICK_MIN, THICK_MAX = 4.0, 32.0
 _JOBS = []
+THICKEN_MAX_JOBS = int(os.environ.get("CORVID_UO_MAX_THICK", 350))   # walls thickened at most (q3map MAX_MAP_DRAW_INDEXES: see UO_TARGET.md)
 # q3map stops with MAX_MAP_DRAW_INDEXES when ~900 walls get 3 extra patches each at the front tessellation (16): back skins and the thin rim strips are tessellated coarser
 BACK_SUBDIVISION = 32
 RIM_SUBDIVISION = 128
@@ -536,8 +537,10 @@ def registerThick(front, thickness: float):
 
 
 def thickenDisplacement(front, thickness: float, outward: vec3) -> list:
-    """front (a Patch in output units) -> [front, back skin] oriented outward; registers the rim job."""
+    """front (a Patch in output units) -> [front, back skin] oriented outward; registers the rim job. Past THICKEN_MAX_JOBS the wall stays a single sheet (q3map MAX_MAP_DRAW_INDEXES)."""
     orientPatch(front, outward)
+    if len(_JOBS) >= THICKEN_MAX_JOBS:
+        return [front]
     back = backSkin(front, thickness, outward)
     registerThick(front, thickness)
     return [front, back]
