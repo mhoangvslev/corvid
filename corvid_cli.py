@@ -66,7 +66,7 @@ def main(argv=None):
     ap.add_argument("--uo-props", action="store_true", help="UO: convert static props (prop_*) to xmodels and place them as misc_model (see UO_TARGET.md)")
     ap.add_argument("--uo-prop-min-size", type=float, default=16.0, help="UO props: skip models whose largest side is below this many units (default 16)")
     ap.add_argument("--uo-max-models", type=int, default=110, help="UO props: at most this many distinct models (best = instances x size); the engine loads at most 142 on an empty server, 110 leaves room for players")
-    ap.add_argument("--uo-max-instances", type=int, default=4000, help="UO props: at most this many placed misc_model entities")
+    ap.add_argument("--uo-max-instances", type=int, default=900, help="UO props: at most this many placed misc_model entities, biggest first (the renderer draws at most 1021 visible models per frame)")
     ap.add_argument("--scale", nargs=2, type=float, default=[1.0, 1.0], metavar=("XY", "Z"))
     a = ap.parse_args(argv)
     if a.profile:

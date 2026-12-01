@@ -68,5 +68,18 @@ class Models(unittest.TestCase):
         self.assertEqual(s["modelscale"], "2")
 
 
+class Ranking(unittest.TestCase):
+    def test_biggest_instances_survive_the_cap(self):
+        report = {"models/big.mdl": {"status": "converted", "extent": 100.0}, "models/small.mdl": {"status": "converted", "extent": 20.0},
+                  "models/skipped.mdl": {"status": "skipped", "extent": 500.0}}
+        ents = [{"classname": "prop_static", "model": "models/small.mdl"} for _ in range(5)] +                [{"classname": "prop_static", "model": "models/big.mdl"} for _ in range(3)] + [{"classname": "prop_static", "model": "models/skipped.mdl"}]
+        keep = Uo.rankInstances(ents, report, 4)
+        self.assertEqual(len(keep), 4)
+        self.assertTrue(all(id(e) in keep for e in ents[5:8]))              # the three big ones
+        self.assertFalse(id(ents[8]) in keep)                              # a skipped model is never placed
+        scaled = [{"classname": "prop_static", "model": "models/small.mdl", "uniformscale": "10"}] + ents[:5] + ents[5:6]
+        self.assertTrue(id(scaled[0]) in Uo.rankInstances(scaled, report, 2))   # the entity's own scale counts
+
+
 if __name__ == "__main__":
     unittest.main()

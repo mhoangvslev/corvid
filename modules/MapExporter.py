@@ -975,6 +975,7 @@ def exportMap(
 
     # convert the models
     uoModelReport = {}
+    uoAllowed = set()
     if not skipModels and uo:
         import json
         progress.log("Converting models (UO xmodels)...")
@@ -989,9 +990,11 @@ def exportMap(
             json.dump(uoModelReport, f, indent=1)
         with open(f"{outDir}/model_budget.json", "w", encoding="utf-8") as f:
             json.dump(UoModels.convertAll.budget, f, indent=1)
+        uoAllowed = Uo.rankInstances(mapData["entities"], uoModelReport, UoModels.CONFIG["max_instances"], scale)
+        progress.log(f"UO props: {len(uoAllowed)} instances kept (cap {UoModels.CONFIG['max_instances']}, the renderer draws at most 1021 visible models per frame), biggest first.")
         conv = [v for v in uoModelReport.values() if v["status"] == "converted"]
         progress.log(f"UO props: {len(conv)} of {len(uoModelReport)} models converted, {sum(v.get('bytes', 0) for v in conv)} bytes; "
-                     f"{sum(v['instances'] for v in conv)} of {sum(v['instances'] for v in uoModelReport.values())} instances can be placed.")
+                     f"{sum(v['instances'] for v in conv)} of {sum(v['instances'] for v in uoModelReport.values())} instances use a converted model.")
     elif not skipModels:
         progress.log("Converting models...")
         progress.overall(7, 13)
@@ -1076,7 +1079,7 @@ def exportMap(
             progress.current(i + 1, total)
 
             if uo and entity["classname"].startswith("prop_") and uoModelReport:
-                ent = Uo.convertPropUo(entity, uoModelReport, scale, uoPlaced, UoModels.CONFIG["max_instances"])
+                ent = Uo.convertPropUo(entity, uoModelReport, scale, uoPlaced, UoModels.CONFIG["max_instances"], uoAllowed)
                 if ent is not None:
                     res.entities.append(ent)
                 continue

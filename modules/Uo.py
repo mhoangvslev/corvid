@@ -414,12 +414,12 @@ def isDetail(brush, faces, world=True) -> bool:
     return max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)) <= DETAIL_MAX_EXTENT
 
 
-def convertPropUo(entity, report: dict, scale, placed: list, max_instances: int):
+def convertPropUo(entity, report: dict, scale, placed: list, max_instances: int, allowed=None):
     """A `misc_model` for a Source prop whose model was converted (no targetname: renderer only, no collision); None when it was skipped."""
     import modules.CoDMap.CoDMap as cod
     model = entity.get("model", "").lower()
     rec = report.get(model)
-    if rec is None or rec.get("status") != "converted" or placed[0] >= max_instances:
+    if rec is None or rec.get("status") != "converted" or placed[0] >= max_instances or (allowed is not None and id(entity) not in allowed):
         return None
     placed[0] += 1
     sc = float(entity.get("uniformscale", entity.get("modelscale", "1")))
@@ -439,3 +439,20 @@ def faceSpan(side, scale=1.0) -> float:
     if len(pts) < 3:
         return 0.0
     return float(max(max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3)) * (max(scale) if hasattr(scale, "__len__") else scale))
+
+
+def rankInstances(entities, report: dict, max_instances: int, scale=1.0) -> set:
+    """ids of the prop entities to place: the `max_instances` biggest (model extent x the entity's own scale) whose model was converted. The renderer draws at most 1021 visible
+    models per frame ("too many visible models") and a vis that sees most of the map shows them all, so the count that fits in any view is the total count; the
+    small ones go first (they are the least visible)."""
+    cands = []
+    for e in entities:
+        if not e["classname"].startswith("prop_") or "model" not in e:
+            continue
+        rec = report.get(e["model"].lower())
+        if rec is None or rec.get("status") != "converted":
+            continue
+        sc = float(e.get("uniformscale", e.get("modelscale", "1")))
+        cands.append((-rec.get("extent", 0.0) * sc, len(cands), id(e)))
+    cands.sort()
+    return {i for _, _, i in cands[:max_instances]}

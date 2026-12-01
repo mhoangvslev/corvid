@@ -29,7 +29,7 @@ MODEL_SLOTS_TOTAL = 256
 MODEL_SLOTS_MEASURED_MAX = 142        # largest N that loaded (146 failed)
 MODEL_SAFETY_MARGIN = 32
 DEFAULT_MAX_MODELS = MODEL_SLOTS_MEASURED_MAX - MODEL_SAFETY_MARGIN   # 110
-CONFIG = {"enabled": False, "min_size": 16.0, "max_models": DEFAULT_MAX_MODELS, "max_instances": 4000}
+CONFIG = {"enabled": False, "min_size": 16.0, "max_models": DEFAULT_MAX_MODELS, "max_instances": 900}
 
 
 def modelName(path: str) -> str:
