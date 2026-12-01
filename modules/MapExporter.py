@@ -987,6 +987,8 @@ def exportMap(
                                             outDir, lambda key: f"{Uo.UO_TEXTURE_PREFIX}/{Uo.uoName(key)}.tga", progress)
         with open(f"{outDir}/model_report.json", "w", encoding="utf-8") as f:
             json.dump(uoModelReport, f, indent=1)
+        with open(f"{outDir}/model_budget.json", "w", encoding="utf-8") as f:
+            json.dump(UoModels.convertAll.budget, f, indent=1)
         conv = [v for v in uoModelReport.values() if v["status"] == "converted"]
         progress.log(f"UO props: {len(conv)} of {len(uoModelReport)} models converted, {sum(v.get('bytes', 0) for v in conv)} bytes; "
                      f"{sum(v['instances'] for v in conv)} of {sum(v['instances'] for v in uoModelReport.values())} instances can be placed.")

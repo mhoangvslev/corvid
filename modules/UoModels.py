@@ -7,8 +7,8 @@ Placed as `misc_model` entities (no targetname = renderer only, no collision, li
 
 Limits (measured / assumed, all overridable in CONFIG):
 * min_size: props whose largest bounding-box side (after scaling) is below this many units are skipped (bottles, books, pencils).
-* max_models: distinct models kept, best first by instances x size. The engine's model table is small (stock mp_carentan uses ~60 distinct xmodels);
-  the exact cap is not verified, so the default is conservative.
+* max_models: distinct models kept, best first by instances x size (big architecture before small clutter). The engine's model table has 256 slots shared with the
+  game: see DEFAULT_MAX_MODELS (measured, with a safety margin).
 * max_instances: a hard cap on placed props, nearest-biggest first.
 * a surface holds at most 32767 vertices (the file format's short); bigger materials are split.
 """
@@ -22,7 +22,14 @@ from glm import vec3
 from . import uo_xmodel_write as W
 from .Progress import Progress
 
-CONFIG = {"enabled": False, "min_size": 16.0, "max_models": 200, "max_instances": 4000}
+# Model table budget (codtest case corvid_uo_model_budget, measured on a tdm server with no players): the engine has 256 G_ModelIndex slots shared with the game's own
+# models; N distinct misc_model xmodels LOAD up to 142 and the server dies with "G_ModelIndex: overflow" at 146. Players, weapons and vehicles register more models at
+# spawn, so the default keeps a safety margin of 32 slots.
+MODEL_SLOTS_TOTAL = 256
+MODEL_SLOTS_MEASURED_MAX = 142        # largest N that loaded (146 failed)
+MODEL_SAFETY_MARGIN = 32
+DEFAULT_MAX_MODELS = MODEL_SLOTS_MEASURED_MAX - MODEL_SAFETY_MARGIN   # 110
+CONFIG = {"enabled": False, "min_size": 16.0, "max_models": DEFAULT_MAX_MODELS, "max_instances": 4000}
 
 
 def modelName(path: str) -> str:
@@ -173,4 +180,9 @@ def convertAll(models, modelData, materialNames, instances: dict, scale, outDir,
                 f.write(data)
         entry["status"] = "converted"
         entry["bytes"] = sum(len(d) for d in files.values())
+    kept = sum(1 for v in report.values() if v["status"] == "converted")
+    report_budget = {"slots_total": MODEL_SLOTS_TOTAL, "measured_max_loadable": MODEL_SLOTS_MEASURED_MAX, "safety_margin": MODEL_SAFETY_MARGIN,
+                     "budget": cfg["max_models"], "models_used_by_map": kept, "distinct_models_wanted": len(wanted)}
+    progress.log(f"UO model budget: {kept} models placed of {len(wanted)} wanted; budget {cfg['max_models']} (measured loadable {MODEL_SLOTS_MEASURED_MAX} of {MODEL_SLOTS_TOTAL} slots, margin {MODEL_SAFETY_MARGIN})")
+    convertAll.budget = report_budget
     return report
