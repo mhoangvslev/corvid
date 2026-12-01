@@ -8,6 +8,9 @@ FORMAT = "iw"
 # UO patches: tessellation step in world units (the last field of the patchDef5 size line). 4 (codmap terrain default) makes q3map stop with
 # MAX_WINDINGS_PER_CELL on a map with ~2000 displacements (Dunkirk); 16 compiles it.
 PATCH_SUBDIVISIONS = 16
+# CONTENTS_DETAIL: a patch / detail brush does not split the BSP tree and makes no vis portals (what keeps a 2000-displacement map under MAX_MAP_VISIBILITY)
+DETAIL = 134217728
+PATCH_CONTENTS = DETAIL
 
 
 def setFormat(fmt: str):

@@ -105,6 +105,25 @@ def write404(dest: str):
     img.save(dest)
 
 
+def writeWaterImage(dest: str, mat: dict, size: int = 128):
+    """Tinted, softly rippled 128x128 water texture (tiles: sin waves with whole periods)."""
+    from .AssetExporter import _parseSourceColor
+    base = vec3(0.25, 0.40, 0.45)
+    for k in ("$fogcolor", "$refracttint"):
+        if k in mat:
+            try:
+                c = _parseSourceColor(mat[k])
+                if c.x + c.y + c.z > 0.15:
+                    base = c
+                    break
+            except Exception:
+                pass
+    y, x = np.mgrid[0:size, 0:size].astype(np.float32) / size
+    ripple = 0.5 + 0.25 * np.sin(2 * np.pi * (x * 3 + y * 2)) + 0.25 * np.sin(2 * np.pi * (x * 5 - y * 7))
+    rgb = np.stack([np.clip(base[i] * (0.75 + 0.5 * ripple), 0, 1) for i in range(3)], axis=-1)
+    Image.fromarray((rgb * 255).astype(np.uint8), "RGB").save(dest)
+
+
 def convertImagesUo(matData: dict, vmts: dict, outDir: str, overlayTextures=None, progress: Progress = None, vmtCache=None, origNames=None) -> dict:
     """One TGA per material: `<outDir>/<material>.tga` (the material name is the shader / image name used in the map).
     Returns {material: (has_alpha, found)}."""
@@ -135,6 +154,14 @@ def convertImagesUo(matData: dict, vmts: dict, outDir: str, overlayTextures=None
         key = textureKey(mat["$basetexture"]) if "$basetexture" in mat else None
         data = vtfData.get(key) if key else None
         dest = f"{outDir}/{uoName(name)}.tga"
+        isWaterMat = shader == "water" or "%compilewater" in mat or "%compileslime" in mat
+        if data is None and isWaterMat:
+            # a Source water material has no colour texture (the water shader draws it): make a tinted ripple image from $fogcolor / $refracttint
+            writeWaterImage(dest, mat)
+            out[name] = (True, True)
+            entry["status"] = "resolved"
+            entry["reason"] = "generated water image (Source water has no $basetexture)"
+            continue
         if data is None:
             write404(dest)
             out[name] = (False, False)
@@ -364,3 +391,20 @@ def splitLargePatch(patch, limit: float = MAX_PATCH_SPAN) -> list:
         else:
             done.append(p)
     return done
+
+
+DETAIL_MAX_EXTENT = float(os.environ.get("CORVID_UO_DETAIL_EXTENT", 320))     # a brush no bigger than this on every axis is decoration, not structure (trim, crate, rubble, pillar piece)
+DETAIL_ENTITIES = ("func_detail", "func_illusionary", "func_brush", "func_breakable", "func_physbox", "func_door", "func_door_rotating", "func_wall_toggle", "func_movelinear")
+
+
+def isDetail(brush, faces, world=True) -> bool:
+    """CONTENTS_DETAIL for a UO brush. q3map makes a vis portal / BSP split out of every structural brush face; Source maps are full of small brushes and
+    q3map's visibility lump (3 MB) overflows. Source's own func_detail and every brush entity are detail by definition; world brushes are detail when small.
+    Sky and sealing brushes are never detail (they are made by createSkyBrushes, not here), and neither is a brush with a hint / skip / portal face."""
+    from .Static import newPath  # noqa: F401
+    if any(f.texture in ("hint", "skip", "portal_nodraw") for f in faces):
+        return False
+    if brush.entity in DETAIL_ENTITIES:
+        return True
+    xs, ys, zs = zip(*[(p.x, p.y, p.z) for side in brush.sides for p in side.points]) if any(len(s.points) for s in brush.sides) else ((0,), (0,), (0,))
+    return max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)) <= DETAIL_MAX_EXTENT

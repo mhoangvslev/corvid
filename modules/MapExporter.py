@@ -293,6 +293,10 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
     if brush.hasDisp:
         return resPatch
 
+    if game == "UO" and Uo.isDetail(brush, faces, world):
+        for f in faces:
+            f.uoContents = codFormat.DETAIL
+
     return [cod.Brush(faces), resPatch]
     
 def _parse_light_color(entity):
