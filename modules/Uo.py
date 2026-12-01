@@ -145,6 +145,8 @@ def convertImagesUo(matData: dict, vmts: dict, outDir: str, overlayTextures=None
         try:
             shader = list(vmt)[0]
             mat = vmt[shader]
+            if not isinstance(mat, dict):
+                raise ValueError("shader block is not a dict")
         except Exception:
             report[name] = {"vmt": f"materials/{origNames.get(name, name)}.vmt", "status": "checker", "reason": "VMT could not be parsed"}
             continue
@@ -229,6 +231,8 @@ def createMaterialShaders(vmts: dict, images: dict, waterMats=(), overlayMats=No
         try:
             shader = list(vmt)[0]
             mat = vmt[shader]
+            if not isinstance(mat, dict):
+                raise ValueError("shader block is not a dict")
         except Exception:
             continue
         parms = []
@@ -408,3 +412,19 @@ def isDetail(brush, faces, world=True) -> bool:
         return True
     xs, ys, zs = zip(*[(p.x, p.y, p.z) for side in brush.sides for p in side.points]) if any(len(s.points) for s in brush.sides) else ((0,), (0,), (0,))
     return max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)) <= DETAIL_MAX_EXTENT
+
+
+def convertPropUo(entity, report: dict, scale, placed: list, max_instances: int):
+    """A `misc_model` for a Source prop whose model was converted (no targetname: renderer only, no collision); None when it was skipped."""
+    import modules.CoDMap.CoDMap as cod
+    model = entity.get("model", "").lower()
+    rec = report.get(model)
+    if rec is None or rec.get("status") != "converted" or placed[0] >= max_instances:
+        return None
+    placed[0] += 1
+    sc = float(entity.get("uniformscale", entity.get("modelscale", "1")))
+    keys = {"classname": "misc_model", "model": f"xmodel/{rec['name']}", "origin": VecFromStr(entity["origin"], 3) * scale,
+            "angles": entity.get("angles", "0 0 0")}
+    if abs(sc - 1.0) > 1e-4:
+        keys["modelscale"] = f"{sc:g}"
+    return cod.Entity(keys)

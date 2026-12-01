@@ -19,6 +19,7 @@ from .Progress import Progress
 import modules.CoDMap.CoDMap as cod
 from modules.CoDMap import Format as codFormat
 from . import Uo
+from . import UoModels
 
 UP, RIGHT, FORWARD = vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0)
 
@@ -838,11 +839,11 @@ def exportMap(
 
     mapData = readMap(vmfString)
     if uo:
-        # UO has no Source model path yet: props are reported and left out (see UO_TARGET.md)
-        skipModels = True
+        # static props -> UO xmodels only with UoModels.CONFIG["enabled"] (--uo-props); otherwise they are reported and left out
         propCount = sum(1 for e in mapData["entities"] if e["classname"].startswith("prop_"))
-        if propCount:
-            progress.log(f"UO target: {propCount} prop entities are not converted (xmodel conversion is not implemented).")
+        skipModels = not UoModels.CONFIG["enabled"]
+        if propCount and skipModels:
+            progress.log(f"UO target: {propCount} prop entities are not converted (enable --uo-props).")
 
     # load &/ define the paks and folders where the assets will be grabbed from
     gamePath = SourceDir()
@@ -916,16 +917,16 @@ def exportMap(
         gdtFile += worldMats
     if game != "BO3" and not skipMats and not uo:
         batFile += worldMats.toBat()
-    if not skipModels:
+    if not skipModels and not uo:
         allMdlColorMaps = set(mdlMatData["colorMaps"] + mdlMatData["colorMapsAlpha"])
         modelMats = createMaterialGdt(mdlMatData["vmts"], game, set(mdlMatData["vtfData"].keys()), colorMaps=allMdlColorMaps, vtfData=mdlMatData["vtfData"], progress=progress)
         gdtFile += modelMats
-    if game != "BO3" and not skipModels:
+    if game != "BO3" and not skipModels and not uo:
         batFile += modelMats.toBat()
-    if not skipModels:
+    if not skipModels and not uo:
         models = createModelGdt(mapData["models"], game, mapData["modelTints"], mapData["modelSkins"], mapData["skinTints"], progress=progress)
         gdtFile += models
-    if game != "BO3" and not skipModels:
+    if game != "BO3" and not skipModels and not uo:
         batFile += models.toBat()
     # create GDT files for images for Bo3
     if game == "BO3":
@@ -942,6 +943,13 @@ def exportMap(
         origNames = {newPath(x): x for x in mapData["materials"]}
         uoImages = Uo.convertImagesUo(matData, matData["vmts"], f"{outDir}/uo/textures/corvid", overlayTextures, progress, vmtCache, origNames)
         Uo.writeMaterialReport(uoImages.pop("__report__"), f"{outDir}/material_report.txt")
+    if uo and not skipModels:
+        progress.log("Converting model textures (UO skins)...")
+        mdlOrig = {newPath(x): x for x in mapData["models"]}
+        mdlImages = Uo.convertImagesUo(mdlMatData, mdlMatData["vmts"], f"{outDir}/uo/skins/corvid", None, progress, mdlVmtCache, {})
+        Uo.writeMaterialReport(mdlImages.pop("__report__"), f"{outDir}/model_material_report.txt")
+    if uo:
+        pass
     elif not skipMats:
         progress.log("Converting textures...")
         progress.overall(6, 13)
@@ -950,7 +958,23 @@ def exportMap(
             convertImages(mdlMatData, f"{outDir}/texture_assets/corvid", "tif" if game == "BO3" else "tga", progress=progress)
 
     # convert the models
-    if not skipModels:
+    uoModelReport = {}
+    if not skipModels and uo:
+        import json
+        progress.log("Converting models (UO xmodels)...")
+        progress.overall(7, 13)
+        instances = {}
+        for e in mapData["entities"]:
+            if e["classname"].startswith("prop_") and "model" in e:
+                instances[e["model"].lower()] = instances.get(e["model"].lower(), 0) + 1
+        uoModelReport = UoModels.convertAll(mapData["models"], modelData, set(mdlMaterials), instances, scale.x if hasattr(scale, "x") else scale,
+                                            outDir, lambda key: f"{Uo.UO_TEXTURE_PREFIX}/{Uo.uoName(key)}.tga", progress)
+        with open(f"{outDir}/model_report.json", "w", encoding="utf-8") as f:
+            json.dump(uoModelReport, f, indent=1)
+        conv = [v for v in uoModelReport.values() if v["status"] == "converted"]
+        progress.log(f"UO props: {len(conv)} of {len(uoModelReport)} models converted, {sum(v.get('bytes', 0) for v in conv)} bytes; "
+                     f"{sum(v['instances'] for v in conv)} of {sum(v['instances'] for v in uoModelReport.values())} instances can be placed.")
+    elif not skipModels:
         progress.log("Converting models...")
         progress.overall(7, 13)
         materialNames = set(mdlMaterials)
@@ -1000,6 +1024,7 @@ def exportMap(
     total = (lenWorld + lenEntBrushes + lenEnts + lenSky + lenSkyEntBrushes + lenSkyEnts)
 
     spawnOrigins = []
+    uoPlaced = [0]
     bombsites = ["a", "b", "c", "d", "e", "f", "g"] # let's just make sure in case the maps has lots of bomb sites
     currentBombsite = 0 
 
@@ -1032,6 +1057,11 @@ def exportMap(
         try:
             progress.current(i + 1, total)
 
+            if uo and entity["classname"].startswith("prop_") and uoModelReport:
+                ent = Uo.convertPropUo(entity, uoModelReport, scale, uoPlaced, UoModels.CONFIG["max_instances"])
+                if ent is not None:
+                    res.entities.append(ent)
+                continue
             if uo and (entity["classname"].startswith("prop_") or entity["classname"] in ("light_spot", "move_rope", "keyframe_rope", "env_cubemap", "func_bomb_target", "info_overlay", "infodecal")):
                 continue  # not converted for UO (see UO_TARGET.md)
             elif uo and entity["classname"] == "light":

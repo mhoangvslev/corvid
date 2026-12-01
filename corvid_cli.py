@@ -63,12 +63,18 @@ def main(argv=None):
     ap.add_argument("--vpk", action="append", default=[], help="Source VPK (the *_dir.vpk) to mount (repeatable)")
     ap.add_argument("--profile", help="mount a Source game profile of res/gameDef.json (doi, csgo, ...) found in --steam-library")
     ap.add_argument("--steam-library", action="append", default=[], help="a Steam library folder (holds steamapps/); repeatable")
+    ap.add_argument("--uo-props", action="store_true", help="UO: convert static props (prop_*) to xmodels and place them as misc_model (see UO_TARGET.md)")
+    ap.add_argument("--uo-prop-min-size", type=float, default=16.0, help="UO props: skip models whose largest side is below this many units (default 16)")
+    ap.add_argument("--uo-max-models", type=int, default=200, help="UO props: at most this many distinct models (best = instances x size)")
+    ap.add_argument("--uo-max-instances", type=int, default=4000, help="UO props: at most this many placed misc_model entities")
     ap.add_argument("--scale", nargs=2, type=float, default=[1.0, 1.0], metavar=("XY", "Z"))
     a = ap.parse_args(argv)
     if a.profile:
         v, d = profileMounts(a.profile, a.steam_library)
         a.vpk += v
         a.source += d
+    from modules import UoModels
+    UoModels.CONFIG.update(enabled=a.uo_props, min_size=a.uo_prop_min_size, max_models=a.uo_max_models, max_instances=a.uo_max_instances)
     name = (a.name or os.path.splitext(os.path.basename(a.vmf))[0]).lower()
     print(convert(a.vmf, a.game, name, a.out, a.source, a.vpk, a.scale))
 
