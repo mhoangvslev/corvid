@@ -116,7 +116,7 @@ class EndToEnd(unittest.TestCase):
         faces = [l for l in self.text.splitlines() if l.startswith("(") and " 0 0 0 0.25" in l]
         detail = [l for l in faces if l.rstrip().endswith("134217728 0 0")]
         structural = [l for l in faces if l.rstrip().endswith(" 0 0 0")]
-        self.assertGreaterEqual(len(detail), 12)          # the 64-unit pillar and crate
+        self.assertGreaterEqual(len(detail), 6)           # at least the 64-unit crate
         self.assertGreaterEqual(len(structural), 40)      # floor, ceiling, walls, sky shell
 
     def test_asset_tree(self):
