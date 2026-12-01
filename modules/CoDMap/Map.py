@@ -5,6 +5,7 @@ from modules.Brush import Brush
 from modules.Static import flatten
 from .Entity import Entity
 from .Patch import Patch
+from . import Format
 
 class Map:
     flags: List['str']
@@ -114,7 +115,8 @@ class Map:
         return res
     
     def Save(self, file: TextIOWrapper):
-        file.write("iwmap 4\n")
+        if not Format.isUo():  # q3map maps have no header line
+            file.write("iwmap 4\n")
 
         for flag in self.flags:
             file.write(flag + "\n")

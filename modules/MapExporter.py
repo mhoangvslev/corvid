@@ -17,6 +17,9 @@ from .Overlay import Overlay
 from .Decal import Decal
 from .Progress import Progress
 import modules.CoDMap.CoDMap as cod
+from modules.CoDMap import Format as codFormat
+from . import Uo
+from . import UoModels
 
 UP, RIGHT, FORWARD = vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0)
 
@@ -69,8 +72,10 @@ def getDispPoints(p1: vec3, p2: vec3, uv1: vec2, uv2: vec2, power: int):
         ))
     return res
 
-def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game="WaW"):
+def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game="WaW", thickness=0.0, outward=None):
     points = side.points
+    if game == "UO" and side.material.startswith("tools"):
+        return None  # a tool texture (nodraw, clip ...) on a displacement: q3map crashes on a patch whose shader has no image, and a nodraw patch draws nothing
     material = newPath(side.material)
     
     if material not in matSize:
@@ -112,6 +117,7 @@ def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game
 
     alpha = False
 
+    uvScale = vec2(1, 1) if game == "UO" else side.texSize
     res = cod.Patch(texture=material, size=(len(rows[0]), len(rows[0])))
 
     for i in range(numVerts):
@@ -127,11 +133,17 @@ def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game
             res.verts[-1].append(
                 cod.PatchVert(
                     ((pos + vec3(0, 0, disp["elevation"]) + (disp["row"][j]["normals"][i] * disp["row"][j]["distances"][i])) - origin) * scale,
-                    (uv * side.texSize) * 1,
+                    (uv * uvScale) * 1,
                     side.getLmapUV(pos)
                 )
             )
     
+    if game == "UO":
+        res.subdiv = Uo.adaptiveSubdivision(res)
+        if thickness > 0 and outward is not None:
+            return [p for sk in Uo.thickenDisplacement(res, thickness, outward, defer=True) for p in Uo.splitLargePatch(sk)]
+        return Uo.splitLargePatch(res)
+
     if (game == "CoD4" or game == "CoD2") and numVerts == 17:
         res = res.Slice(9)
 
@@ -206,6 +218,16 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
     
     resPatch: List[cod.Patch] = []
 
+    # UO: a displacement brush keeps its planes (volume, reveals). Its underside (the side opposite the displaced one) is never seen and can be thousands of
+    # units wide (beach terrain): q3map fails with "Lightmap allocation failed" on such a visible face, so it becomes nodraw.
+    thickApplied = False
+    dispOut = None
+    if game == "UO" and brush.hasDisp:
+        for s0 in brush.sides:
+            if s0.hasDisp and len(s0.points) >= 3:
+                dispOut = normalize(-s0.normal())
+                break
+
     for side in brush.sides:
         material = "caulk"
 
@@ -225,17 +247,38 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
             sideDict[side.id] = side
         
         if side.hasDisp:
-            resPatch.append(convertDisplacement(side, matSizes, origin, scale, game))
+            thick = 0.0
+            if game == "UO" and Uo.THICKEN and dispOut is not None and abs(dispOut.z) < Uo.THICKEN_MAX_ABS_Z:
+                # brush thickness along the displaced side: distance to the opposite side plane, clamped
+                opp = [abs(dot(dispOut, o.p1 - side.p1)) for o in brush.sides if not o.hasDisp and dot(normalize(-o.normal()), dispOut) < -0.5]
+                sc = (scale.x + scale.y + scale.z) / 3.0 if hasattr(scale, "x") else float(scale)
+                thick = max(Uo.THICK_MIN, min(Uo.THICK_MAX, (min(opp) if opp else Uo.THICK_MIN) * sc))
+            nJobs = len(Uo._JOBS)
+            resPatch.append(convertDisplacement(side, matSizes, origin, scale, game, thickness=thick, outward=dispOut))
+            if len(Uo._JOBS) > nJobs:
+                thickApplied = True
+            if game == "UO":
+                # the displaced side's plane stays as a nodraw face (the patch is what is drawn), so the brush keeps its volume: thickness, collision, visible reveals
+                faces.append(cod.Face((side.p1 - origin) * scale, (side.p2 - origin) * scale, (side.p3 - origin) * scale, "caulk"))
             continue
-        
-        if brush.hasDisp and not side.hasDisp:
+
+        if brush.hasDisp and not side.hasDisp and game != "UO":
             continue
 
         p1 = (side.p1 - origin) * scale
         p2 = (side.p2 - origin) * scale
         p3 = (side.p3 - origin) * scale
 
-        if isWater:
+        if dispOut is not None and not side.hasDisp and (dot(normalize(-side.normal()), dispOut) < -0.5 or Uo.faceSpan(side, scale) > Uo.MAX_VISIBLE_FACE):
+            faces.append(cod.Face(p1, p2, p3, "caulk"))
+            continue
+
+        if isWater and game == "UO":
+            waterTop = not side.material.startswith("tools") and len(side.points) >= 3 and normalize(side.normal()).z < -0.9  # Source plane points run clockwise: cross() points inwards
+            if not waterTop:
+                faces.append(cod.Face(p1, p2, p3, "clip_water"))
+                continue
+        elif isWater:
             if not side.material.startswith("tools") and len(side.points) >= 3:
                 # convertSide appends to the side's points/uvs, so work on a copy
                 waterSide = copy(side)
@@ -267,14 +310,28 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
             
             face = cod.Face(p1, p2, p3, material)
             # the scale may be non-uniform, so use the normal of the transformed plane
-            face.Fit(cross(p2 - p1, p3 - p1), verts, uvs)
+            if game == "UO":
+                sz = matSizes[material]
+                face.FitUo(cross(p2 - p1, p3 - p1), verts, uvs, (Uo.pow2(sz.x), Uo.pow2(sz.y)))
+            else:
+                face.Fit(cross(p2 - p1, p3 - p1), verts, uvs)
             faces.append(face)
             continue
 
         faces.append(cod.Face(p1, p2, p3, material))
 
-    if brush.hasDisp:
+    if brush.hasDisp and game != "UO":
         return resPatch
+
+    if thickApplied:
+        # the rim patches are this wall's visible edges: the planar reveals would draw them twice and cost draw indexes (q3map MAX_MAP_DRAW_INDEXES); keep them as nodraw volume
+        for f in faces:
+            if f.texture not in Uo.TOOL_TEXTURES and f.texture != "caulk" and "/" not in f.texture:
+                f.texture = "caulk"
+
+    if game == "UO" and (brush.hasDisp or Uo.isDetail(brush, faces, world)):
+        for f in faces:
+            f.uoContents = codFormat.DETAIL
 
     return [cod.Brush(faces), resPatch]
     
@@ -780,7 +837,7 @@ def createSkyBrushes(AABBmin: vec3, AABBmax: vec3, mapName="", game="WaW"):
     AABBmax = AABBmax + vec3(250, 250, 500)
     AABBmin = AABBmin + vec3(-250, -250, -100)
 
-    sky = createVolume(AABBmin, AABBmax, "sky" if game == "BO3" else mapName + "_sky", True, True if game != "BO3" else False)
+    sky = createVolume(AABBmin, AABBmax, "sky" if game == "BO3" else mapName + "_sky", True, True if game not in ("BO3", "UO") else False)  # UO: every face of the shell is the sky shader (no mixed contents)
 
     # create sun, fps and umbra volumes for BO3 
     vol: List[cod.Entity] = []
@@ -812,8 +869,17 @@ def exportMap(
     if progress is None:
         progress = Progress()
     outDir = outputDir
+    uo = game == "UO"
+    Uo.resetThickening()
+    codFormat.setFormat("uo" if uo else "iw")
 
     mapData = readMap(vmfString)
+    if uo:
+        # static props -> UO xmodels only with UoModels.CONFIG["enabled"] (--uo-props); otherwise they are reported and left out
+        propCount = sum(1 for e in mapData["entities"] if e["classname"].startswith("prop_"))
+        skipModels = not UoModels.CONFIG["enabled"]
+        if propCount and skipModels:
+            progress.log(f"UO target: {propCount} prop entities are not converted (enable --uo-props).")
 
     # load &/ define the paks and folders where the assets will be grabbed from
     gamePath = SourceDir()
@@ -881,22 +947,22 @@ def exportMap(
     if not skipMats or not skipModels:
         progress.log("Generating GDT file...")
         progress.overall(5, 13)
-    if not skipMats:
+    if not skipMats and not uo:
         allColorMaps = set(matData["colorMaps"] + matData["colorMapsAlpha"])
         worldMats = createMaterialGdt(matData["vmts"], game, set(matData["vtfData"].keys()), overlayMats=overlayMats, colorMaps=allColorMaps, vtfData=matData["vtfData"], progress=progress)
         gdtFile += worldMats
-    if game != "BO3" and not skipMats:
+    if game != "BO3" and not skipMats and not uo:
         batFile += worldMats.toBat()
-    if not skipModels:
+    if not skipModels and not uo:
         allMdlColorMaps = set(mdlMatData["colorMaps"] + mdlMatData["colorMapsAlpha"])
         modelMats = createMaterialGdt(mdlMatData["vmts"], game, set(mdlMatData["vtfData"].keys()), colorMaps=allMdlColorMaps, vtfData=mdlMatData["vtfData"], progress=progress)
         gdtFile += modelMats
-    if game != "BO3" and not skipModels:
+    if game != "BO3" and not skipModels and not uo:
         batFile += modelMats.toBat()
-    if not skipModels:
+    if not skipModels and not uo:
         models = createModelGdt(mapData["models"], game, mapData["modelTints"], mapData["modelSkins"], mapData["skinTints"], progress=progress)
         gdtFile += models
-    if game != "BO3" and not skipModels:
+    if game != "BO3" and not skipModels and not uo:
         batFile += models.toBat()
     # create GDT files for images for Bo3
     if game == "BO3":
@@ -906,7 +972,21 @@ def exportMap(
             gdtFile += createImageGdt(mdlMatData, progress)
 
     # convert the textures
-    if not skipMats:
+    uoImages = {}
+    if not skipMats and uo:
+        progress.log("Converting textures (UO: power-of-two TGA per material)...")
+        progress.overall(6, 13)
+        origNames = {newPath(x): x for x in mapData["materials"]}
+        uoImages = Uo.convertImagesUo(matData, matData["vmts"], f"{outDir}/uo/textures/corvid", overlayTextures, progress, vmtCache, origNames)
+        Uo.writeMaterialReport(uoImages.pop("__report__"), f"{outDir}/material_report.txt")
+    if uo and not skipModels:
+        progress.log("Converting model textures (UO skins)...")
+        mdlOrig = {newPath(x): x for x in mapData["models"]}
+        mdlImages = Uo.convertImagesUo(mdlMatData, mdlMatData["vmts"], f"{outDir}/uo/skins/corvid", None, progress, mdlVmtCache, {})
+        Uo.writeMaterialReport(mdlImages.pop("__report__"), f"{outDir}/model_material_report.txt")
+    if uo:
+        pass
+    elif not skipMats:
         progress.log("Converting textures...")
         progress.overall(6, 13)
         convertImages(matData, f"{outDir}/texture_assets/corvid", "tif" if game == "BO3" else "tga", overlayTextures, progress)
@@ -914,7 +994,28 @@ def exportMap(
             convertImages(mdlMatData, f"{outDir}/texture_assets/corvid", "tif" if game == "BO3" else "tga", progress=progress)
 
     # convert the models
-    if not skipModels:
+    uoModelReport = {}
+    uoAllowed = set()
+    if not skipModels and uo:
+        import json
+        progress.log("Converting models (UO xmodels)...")
+        progress.overall(7, 13)
+        instances = {}
+        for e in mapData["entities"]:
+            if e["classname"].startswith("prop_") and "model" in e:
+                instances[e["model"].lower()] = instances.get(e["model"].lower(), 0) + 1
+        uoModelReport = UoModels.convertAll(mapData["models"], modelData, set(mdlMaterials), instances, scale.x if hasattr(scale, "x") else scale,
+                                            outDir, lambda key: f"{Uo.UO_TEXTURE_PREFIX}/{Uo.uoName(key)}.tga", progress)
+        with open(f"{outDir}/model_report.json", "w", encoding="utf-8") as f:
+            json.dump(uoModelReport, f, indent=1)
+        with open(f"{outDir}/model_budget.json", "w", encoding="utf-8") as f:
+            json.dump(UoModels.convertAll.budget, f, indent=1)
+        uoAllowed = Uo.rankInstances(mapData["entities"], uoModelReport, UoModels.CONFIG["max_instances"], scale)
+        progress.log(f"UO props: {len(uoAllowed)} instances kept (cap {UoModels.CONFIG['max_instances']}, the renderer draws at most 1021 visible models per frame), biggest first.")
+        conv = [v for v in uoModelReport.values() if v["status"] == "converted"]
+        progress.log(f"UO props: {len(conv)} of {len(uoModelReport)} models converted, {sum(v.get('bytes', 0) for v in conv)} bytes; "
+                     f"{sum(v['instances'] for v in conv)} of {sum(v['instances'] for v in uoModelReport.values())} instances use a converted model.")
+    elif not skipModels:
         progress.log("Converting models...")
         progress.overall(7, 13)
         materialNames = set(mdlMaterials)
@@ -963,6 +1064,8 @@ def exportMap(
     lenSkyEnts = len(mapData["skyEntities"])
     total = (lenWorld + lenEntBrushes + lenEnts + lenSky + lenSkyEntBrushes + lenSkyEnts)
 
+    spawnOrigins = []
+    uoPlaced = [0]
     bombsites = ["a", "b", "c", "d", "e", "f", "g"] # let's just make sure in case the maps has lots of bomb sites
     currentBombsite = 0 
 
@@ -995,7 +1098,22 @@ def exportMap(
         try:
             progress.current(i + 1, total)
 
-            if entity["classname"].startswith("prop_"):
+            if uo and entity["classname"].startswith("prop_") and uoModelReport:
+                ent = Uo.convertPropUo(entity, uoModelReport, scale, uoPlaced, UoModels.CONFIG["max_instances"], uoAllowed)
+                if ent is not None:
+                    res.entities.append(ent)
+                continue
+            if uo and (entity["classname"].startswith("prop_") or entity["classname"] in ("light_spot", "move_rope", "keyframe_rope", "env_cubemap", "func_bomb_target", "info_overlay", "infodecal")):
+                continue  # not converted for UO (see UO_TARGET.md)
+            elif uo and entity["classname"] == "light":
+                color, brightness = _parse_light_color(entity)
+                res.entities.append(Uo.convertLightUo(entity, scale, color, brightness))
+            elif uo and (entity["classname"].startswith("info_player") or entity["classname"].endswith("_spawn")):
+                spawns = Uo.convertSpawnerUo(entity, scale)
+                if spawns:
+                    res.entities.extend(spawns)
+                    spawnOrigins.append(spawns[0]["origin"])
+            elif entity["classname"].startswith("prop_"):
                 res.entities.append(convertProp(entity, game, scale=scale))
             elif entity["classname"] == "light":
                 res.entities.append(convertLight(entity, scale=scale))
@@ -1103,6 +1221,8 @@ def exportMap(
             AABBmax.x, AABBmax.y, AABBmax.z = max(AABBmax, origin)
             AABBmin.x, AABBmin.y, AABBmin.z = min(AABBmin, origin)
 
+        if uo:
+            continue
         if entity["classname"].startswith("prop_"):
             res.entities.append(convertProp(entity, game, mapData["skyBoxOrigin"], mdlScale=mapData["skyBoxScale"], scale=scale * mapData["skyBoxScale"]))
         elif entity["classname"] == "move_rope" or entity["classname"] == "keyframe_rope":
@@ -1132,6 +1252,13 @@ def exportMap(
         AABBmin = vec3(0, 0, 0)
         AABBmax = vec3(0, 0, 0)
 
+    if uo:
+        extras = Uo.finishThickening()
+        for p in extras:
+            world.geo.append(p)
+        ts = sorted(j[1] for j in Uo._JOBS)
+        progress.log(f"UO: {len(Uo._JOBS)} thickened displacement walls, {len(extras)} back skin / rim patches; thickness min {ts[0] if ts else 0:g}, median {ts[len(ts) // 2] if ts else 0:g}, max {ts[-1] if ts else 0:g}.")
+
     # create sky brushes and other necessary stuff
     skyBrushes, volumes = createSkyBrushes(AABBmin, AABBmax, mapName, game)
     if skyBrushes is not None:
@@ -1158,6 +1285,8 @@ def exportMap(
             faceDecals[sid].append((origin, half_w, half_h, maxOffset))
         return maxOffset
 
+    if uo:  # overlays / decals are mesh patches (not valid q3 bezier patches): not converted for UO
+        overlays, skyOverlays, decals = [], [], []
     allOverlays = [(overlay, False) for overlay in overlays] + [(overlay, True) for overlay in skyOverlays]
     total = len(allOverlays)
     if total > 0:
@@ -1206,7 +1335,7 @@ def exportMap(
             progress.log(f"Failed to convert decal {entity['id'] if 'id' in entity else '?'}: {e}")
 
     # add corners for minimap and create a minimap material in gdt
-    if game != "CoD2":
+    if game not in ("CoD2", "UO"):
         minimapData, x, y, br_x, br_y = exportMinimap(mapName, gamePath, game, outDir)
         if minimapData is not None:
             if not skipMats:
@@ -1235,7 +1364,14 @@ def exportMap(
             }))
 
     # convert the skybox textures
-    if not skipMats and mapData["sky"] != "sky":
+    if uo:
+        skyOk = False
+        if not skipMats and mapData["sky"] != "sky":
+            skyOk = Uo.exportSkyboxUo(mapData["sky"], mapName, worldSpawnSettings, gamePath, outDir)
+        skyShader = Uo.skyShaderText(mapName, "" if skyOk else "env/foy")
+        if not skyOk:
+            progress.log("UO target: no convertible 2d sky, the map uses the stock sky env/foy.")
+    elif not skipMats and mapData["sky"] != "sky":
         skyData = exportSkybox(mapData["sky"], mapName, worldSpawnSettings, gamePath, game, outDir)
         gdtFile += skyData
         if game != "BO3":
@@ -1245,9 +1381,28 @@ def exportMap(
     # write the gdt & bat files
     progress.log("Moving all converted assets to output directory...")
     progress.overall(11, 13)
-    with open(f"{outDir}/source_data/_{mapName}.gdt", "w") as f:
+    if uo:
+        os.makedirs(f"{outDir}/uo/scripts", exist_ok=True)
+        os.makedirs(f"{outDir}/uo/maps/mp", exist_ok=True)
+        liquids = {newPath(s.material) for b in mapData["worldBrushes"] + mapData["entityBrushes"] for s in b.sides if s.material.startswith("liquids/")}
+        shaders = Uo.createMaterialShaders(matData["vmts"], uoImages, set(waterMats) | liquids, overlayMats) if not skipMats else ""
+        with open(f"{outDir}/uo/scripts/{Uo.SHADER_FILE.format(map=mapName)}", "w", encoding="latin-1", newline="\n") as f:
+            f.write(shaders + "\n" + skyShader)
+        extent = max(AABBmax.x - AABBmin.x, AABBmax.y - AABBmin.y)
+        with open(f"{outDir}/uo/maps/mp/{mapName}.gsc", "w", encoding="ascii", newline="\n") as f:
+            f.write(Uo.gscText(mapName, extent))
+        if spawnOrigins:
+            c = vec3(0, 0, 0)
+            for o in spawnOrigins:
+                c += vec3(o)
+            c /= len(spawnOrigins)
+            res.entities.extend(Uo.intermissionEntities(vec3(c.x, c.y, AABBmax.z - 64)))
+        else:
+            progress.log("UO target: the map has no player spawns (info_player_allies / info_player_axis / info_player_deathmatch); add some or the game will not start.")
+    if not uo:
+      with open(f"{outDir}/source_data/_{mapName}.gdt", "w") as f:
         f.write(gdtFile.toStr())
-    if game != "BO3":
+    if game != "BO3" and not uo:
         with open(f"{outDir}/bin/_convert_{mapName}_assets.bat", "w", encoding="utf-8") as f:
             f.write(gdtFile.toBat())
 

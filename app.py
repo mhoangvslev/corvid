@@ -315,7 +315,7 @@ class App:
         self.game = tk.StringVar()
         self.game.set(settings["game"])
         makeLabel(options, "Target game").grid(row=0, column=0, sticky="w", padx=(0, 20), pady=(0, 5))
-        targets = (("Black Ops 3", "BO3"), ("WaW / Black Ops", "WaW"), ("CoD 4", "CoD4"), ("CoD 2", "CoD2"))
+        targets = (("Black Ops 3", "BO3"), ("WaW / Black Ops", "WaW"), ("CoD 4", "CoD4"), ("CoD 2", "CoD2"), ("CoD 1 / United Offensive", "UO"))
         for column, (text, value) in enumerate(targets, 1):
             tk.Radiobutton(
                 options, text=text, value=value, variable=self.game, font=ft, fg=textColor,

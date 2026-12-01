@@ -101,3 +101,58 @@ def fit_uvs(vertices: List[vec3], uvs: List[vec2], normal: vec3):
     yShift = math.fmod(-F * yScale, abs(yScale))
 
     return (xScale, yScale, xShift, yShift, rotation, shear)
+
+
+def q3_texcoords(point, params, normal, texSize):
+    """What q3map computes for a brush face (QuakeTextureVecs): the (s, t) in texture repeats of `point`
+    for the face parameters (shiftX, shiftY, rotation degrees, scaleX, scaleY). Used by the tests as ground truth."""
+    shx, shy, rot, scx, scy = params
+    sv, tv, xs, ys = _texture_axes(normal)
+    ang = math.radians(rot)
+    sinv, cosv = math.sin(ang), math.cos(ang)
+    vecs = [[0.0] * 3, [0.0] * 3]
+    vecs[0][sv] = xs
+    vecs[1][tv] = ys
+    for i in range(2):
+        ns = cosv * vecs[i][sv] - sinv * vecs[i][tv]
+        nt = sinv * vecs[i][sv] + cosv * vecs[i][tv]
+        vecs[i][sv], vecs[i][tv] = ns, nt
+    p = (point[0], point[1], point[2])
+    s = sum(vecs[0][j] / scx * p[j] for j in range(3)) + shx
+    t = sum(vecs[1][j] / scy * p[j] for j in range(3)) + shy
+    return s / texSize[0], t / texSize[1]
+
+
+def fit_uvs_q3(vertices: List[vec3], uvs: List[vec2], normal: vec3, texSize):
+    """
+    The q3map/UO counterpart of fit_uvs: returns (shiftX, shiftY, rotation, scaleX, scaleY) with shifts in texels
+    and scales in world units per texel. Q3 faces have no shear, so a skewed Source mapping is approximated by
+    its rotation and the two axis scales (Source brush faces are almost always orthogonal).
+    """
+    fallback = (0.0, 0.0, 0.0, 0.25, 0.25)
+    if len(vertices) < 3 or len(vertices) != len(uvs):
+        return fallback
+    W, H = float(texSize[0]), float(texSize[1])
+    nLen = math.sqrt(normal.x ** 2 + normal.y ** 2 + normal.z ** 2)
+    if nLen < 1e-12 or W <= 0 or H <= 0:
+        return fallback
+    n = vec3(normal.x / nLen, normal.y / nLen, normal.z / nLen)
+    sv, tv, xs, ys = _texture_axes(n)
+    M = np.array([[float(p[sv]), float(p[tv]), 1.0] for p in vertices])
+    (A, B, C), _, rankU, _ = np.linalg.lstsq(M, np.array([float(uv.x) for uv in uvs]), rcond=None)
+    (D, E, F), _, rankV, _ = np.linalg.lstsq(M, np.array([float(uv.y) for uv in uvs]), rcond=None)
+    if rankU < 3 or rankV < 3:
+        return fallback
+    sLen = math.hypot(A * W, B * W)
+    if sLen < 1e-9:
+        return fallback
+    theta = math.atan2(B * xs, A * xs)
+    scaleX = 1.0 / sLen
+    # t row = ys * (-sin, cos) / scaleY
+    inv = (D * H) * (-math.sin(theta) * ys) + (E * H) * (math.cos(theta) * ys)
+    if abs(inv) < 1e-9:
+        return fallback
+    scaleY = 1.0 / inv
+    shx = math.fmod(C * W, W)
+    shy = math.fmod(F * H, H)
+    return (shx, shy, math.degrees(theta) % 360.0, scaleX, scaleY)
