@@ -428,3 +428,14 @@ def convertPropUo(entity, report: dict, scale, placed: list, max_instances: int)
     if abs(sc - 1.0) > 1e-4:
         keys["modelscale"] = f"{sc:g}"
     return cod.Entity(keys)
+
+
+MAX_VISIBLE_FACE = 1024.0   # q3map "Lightmap allocation failed" on very large lightmapped faces; a displacement brush's reveal that wide becomes nodraw
+
+
+def faceSpan(side, scale=1.0) -> float:
+    """Largest extent of a brush side's polygon in world units (after scaling)."""
+    pts = side.points
+    if len(pts) < 3:
+        return 0.0
+    return float(max(max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3)) * (max(scale) if hasattr(scale, "__len__") else scale))

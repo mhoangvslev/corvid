@@ -215,6 +215,15 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
     
     resPatch: List[cod.Patch] = []
 
+    # UO: a displacement brush keeps its planes (volume, reveals). Its underside (the side opposite the displaced one) is never seen and can be thousands of
+    # units wide (beach terrain): q3map fails with "Lightmap allocation failed" on such a visible face, so it becomes nodraw.
+    dispOut = None
+    if game == "UO" and brush.hasDisp:
+        for s0 in brush.sides:
+            if s0.hasDisp and len(s0.points) >= 3:
+                dispOut = normalize(-s0.normal())
+                break
+
     for side in brush.sides:
         material = "caulk"
 
@@ -235,14 +244,21 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
         
         if side.hasDisp:
             resPatch.append(convertDisplacement(side, matSizes, origin, scale, game))
+            if game == "UO":
+                # the displaced side's plane stays as a nodraw face (the patch is what is drawn), so the brush keeps its volume: thickness, collision, visible reveals
+                faces.append(cod.Face((side.p1 - origin) * scale, (side.p2 - origin) * scale, (side.p3 - origin) * scale, "caulk"))
             continue
-        
-        if brush.hasDisp and not side.hasDisp:
+
+        if brush.hasDisp and not side.hasDisp and game != "UO":
             continue
 
         p1 = (side.p1 - origin) * scale
         p2 = (side.p2 - origin) * scale
         p3 = (side.p3 - origin) * scale
+
+        if dispOut is not None and not side.hasDisp and (dot(normalize(-side.normal()), dispOut) < -0.5 or Uo.faceSpan(side, scale) > Uo.MAX_VISIBLE_FACE):
+            faces.append(cod.Face(p1, p2, p3, "caulk"))
+            continue
 
         if isWater and game == "UO":
             waterTop = not side.material.startswith("tools") and len(side.points) >= 3 and normalize(side.normal()).z < -0.9  # Source plane points run clockwise: cross() points inwards
@@ -291,10 +307,10 @@ def convertBrush(brush: Brush, world=True, game="WaW", mapName="", origin=vec3(0
 
         faces.append(cod.Face(p1, p2, p3, material))
 
-    if brush.hasDisp:
+    if brush.hasDisp and game != "UO":
         return resPatch
 
-    if game == "UO" and Uo.isDetail(brush, faces, world):
+    if game == "UO" and (brush.hasDisp or Uo.isDetail(brush, faces, world)):
         for f in faces:
             f.uoContents = codFormat.DETAIL
 

@@ -75,11 +75,22 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("( 5 5 134217728 0 0 0 16 )", self.text)
 
     def test_water_top_face_is_the_material_the_rest_common_water(self):
-        slab = self.text.split("// brush 2\n")[1].split("// brush 3")[0]
+        slab = next(b for b in re.split(r"// brush \d+\n", self.text) if "common/water" in b)
         faces = [l for l in slab.splitlines() if l.startswith("(")]
         self.assertEqual(len(faces), 6)
         self.assertEqual(sum("common/water" in l for l in faces), 5)
         self.assertEqual(sum("corvid/" in l for l in faces), 1)
+
+    def test_displacement_brush_keeps_its_volume(self):
+        """a brush with a displacement is the patch AND six planes (thickness, collision, reveals); the displaced face is nodraw"""
+        blocks = re.split(r"// brush \d+\n", self.text)
+        patch = next(i for i, b in enumerate(blocks) if "patchDef5" in b)
+        slab = blocks[patch - 1]                                   # the brush written just before its patch
+        faces = [l for l in slab.splitlines() if l.startswith("(")]
+        self.assertEqual(len(faces), 6, slab)
+        self.assertTrue(all("common/caulk" in l for l in faces))   # the test slab: the displaced top becomes caulk, its other sides are nodraw in the VMF
+        self.assertTrue(all(l.rstrip().endswith("134217728 0 0") for l in faces))   # detail: no vis portals
+        self.assertEqual(self.text.count("patchDef5"), 1)
 
     def test_entities(self):
         classes = re.findall(r'"classname" "(\w+)"', self.text)
