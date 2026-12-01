@@ -554,13 +554,18 @@ def _edge_key(pts):
 
 def registerThick(front, thickness: float):
     """Remember a thickened front skin; the rims are made once every displacement is known (shared edges get none)."""
-    _JOBS.append((front, thickness))
+    _JOBS.append([front, thickness, None])
 
 
-def thickenDisplacement(front, thickness: float, outward: vec3) -> list:
+def thickenDisplacement(front, thickness: float, outward: vec3, defer: bool = False) -> list:
     """front (a Patch in output units) -> [front, back skin] oriented outward; registers the rim job. Past THICKEN_MAX_JOBS the wall stays a single sheet (q3map MAX_MAP_DRAW_INDEXES)."""
     orientPatch(front, outward)
     if len(_JOBS) >= THICKEN_MAX_JOBS:
+        return [front]
+    if defer:
+        # the thickness is decided once every wall is known (thicknessFromPairs), the back skin and rims are made by finishThickening()
+        registerThick(front, thickness)
+        _JOBS[-1][2] = outward
         return [front]
     back = backSkin(front, thickness, outward)
     registerThick(front, thickness)
@@ -574,14 +579,16 @@ def rimPatches() -> list:
     from .CoDMap.Patch import Patch, PatchVert
     counts = {}
     edges_of = []
-    for front, T in _JOBS:
+    for job in _JOBS:
+        front = job[0]
         g = _grid(front)
         es = _edges(g)
         edges_of.append(es)
         for e in es:
             counts[_edge_key(e)] = counts.get(_edge_key(e), 0) + 1
     out = []
-    for (front, T), es in zip(_JOBS, edges_of):
+    for job, es in zip(_JOBS, edges_of):
+        front, T = job[0], job[1]
         g = _grid(front)
         nm = _normals(g)
         n, m = len(g), len(g[0])
@@ -639,3 +646,65 @@ def adaptiveSubdivision(patch) -> int:
     if d < 16.0:
         return 32
     return 16
+
+
+# ---------------------------------------------------------------- per-wall thickness
+# The brush behind a Source displacement is a 1-unit placeholder (BSPSrc), so the wall's real thickness is not in the BSP. The best proxy is the gap to the antiparallel
+# displacement behind it (the other face of the same wall): measured on Dunkirk, 371 of 775 walls pair up with min 8, median 16, p90 32 units.
+PAIR_MIN_OVERLAP = 8.0       # the two faces must overlap this much on both in-plane axes
+PAIR_MAX_GAP = 40.0          # a farther partner is some unrelated face
+UNPAIRED_THICKNESS = 16.0    # a lone sheet gets the median wall thickness
+SKIN_MIN, SKIN_MAX = 4.0, 40.0
+
+
+def _aabb(patch):
+    g = _grid(patch)
+    lo = [min(p[k] for row in g for p in row) for k in range(3)]
+    hi = [max(p[k] for row in g for p in row) for k in range(3)]
+    return lo, hi
+
+
+def wallGaps(items):
+    """items = [(patch, outward vec3)] -> [gap to the nearest antiparallel partner behind (world units) or None], same order."""
+    boxes = [_aabb(p) for p, _ in items]
+    out = []
+    for i, (p, n) in enumerate(items):
+        lo, hi = boxes[i]
+        axis = max(range(3), key=lambda k: abs(float(n[k])))             # dominant normal axis; the other two are the in-plane axes
+        inplane = [k for k in range(3) if k != axis]
+        best = None
+        for j, (q, m) in enumerate(items):
+            if j == i or float(n.x * m.x + n.y * m.y + n.z * m.z) > -0.9:
+                continue
+            lo2, hi2 = boxes[j]
+            if any(min(hi[k], hi2[k]) - max(lo[k], lo2[k]) < PAIR_MIN_OVERLAP for k in inplane):
+                continue
+            # gap along the normal between the two faces (centres of the boxes projected on n), partner must be BEHIND this face
+            c1 = sum(float(n[k]) * (lo[k] + hi[k]) / 2 for k in range(3))
+            c2 = sum(float(n[k]) * (lo2[k] + hi2[k]) / 2 for k in range(3))
+            gap = c1 - c2
+            if gap < 1.0 or gap > PAIR_MAX_GAP:
+                continue
+            if best is None or gap < best:
+                best = gap
+        out.append(best)
+    return out
+
+
+def thicknessFromGap(gap):
+    """Back skin offset for one wall: a paired wall takes half of the gap (its partner's skin takes the other half, so the two meet in the middle and the edge-on thickness is
+    the gap), a lone sheet takes UNPAIRED_THICKNESS; clamped to [SKIN_MIN, SKIN_MAX]."""
+    t = UNPAIRED_THICKNESS if gap is None else gap / 2.0
+    return max(SKIN_MIN, min(SKIN_MAX, t)) if gap is None else max(min(SKIN_MIN, gap / 2.0), min(SKIN_MAX, t))
+
+
+def finishThickening() -> list:
+    """Per-wall thickness from the pairing, then the back skins (split for q3map) and the rim patches of every registered wall."""
+    items = [(j[0], j[2]) for j in _JOBS]
+    gaps = wallGaps(items)
+    out = []
+    for job, gap in zip(_JOBS, gaps):
+        job[1] = thicknessFromGap(gap)
+        out.extend(splitLargePatch(backSkin(job[0], job[1], job[2])))
+    out.extend(rimPatches())
+    return out

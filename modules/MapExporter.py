@@ -141,7 +141,7 @@ def convertDisplacement(side: Side, matSize, origin=vec3(0, 0, 0), scale=1, game
     if game == "UO":
         res.subdiv = Uo.adaptiveSubdivision(res)
         if thickness > 0 and outward is not None:
-            return [p for sk in Uo.thickenDisplacement(res, thickness, outward) for p in Uo.splitLargePatch(sk)]
+            return [p for sk in Uo.thickenDisplacement(res, thickness, outward, defer=True) for p in Uo.splitLargePatch(sk)]
         return Uo.splitLargePatch(res)
 
     if (game == "CoD4" or game == "CoD2") and numVerts == 17:
@@ -1253,10 +1253,11 @@ def exportMap(
         AABBmax = vec3(0, 0, 0)
 
     if uo:
-        rims = Uo.rimPatches()
-        for rim in rims:
-            world.geo.append(rim)
-        progress.log(f"UO: {len(Uo._JOBS)} thickened displacement walls, {len(rims)} rim patches.")
+        extras = Uo.finishThickening()
+        for p in extras:
+            world.geo.append(p)
+        ts = sorted(j[1] for j in Uo._JOBS)
+        progress.log(f"UO: {len(Uo._JOBS)} thickened displacement walls, {len(extras)} back skin / rim patches; thickness min {ts[0] if ts else 0:g}, median {ts[len(ts) // 2] if ts else 0:g}, max {ts[-1] if ts else 0:g}.")
 
     # create sky brushes and other necessary stuff
     skyBrushes, volumes = createSkyBrushes(AABBmin, AABBmax, mapName, game)
